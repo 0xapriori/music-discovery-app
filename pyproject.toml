@@ -1,0 +1,25 @@
+[project]
+name = "music-discovery-app"
+version = "0.1.0"
+description = "Web app for multi-agent music discovery using Claude Agent SDK"
+requires-python = ">=3.10"
+dependencies = [
+    "claude-agent-sdk",
+    "pydantic>=2.0",
+    "thefuzz[speedup]",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.100", "uvicorn[standard]>=0.20", "websockets>=11.0"]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[project.scripts]
+music-discover = "src.app:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
