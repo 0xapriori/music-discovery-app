@@ -383,8 +383,8 @@ class ChatService:
 
         async def _run() -> str:
             async for event in session.send_message(prompt):
-                if getattr(event, "type", None) == "text" and getattr(event, "content", None):
-                    chunks.append(event.content)
+                if getattr(event, "type", None) == "text_delta" and getattr(event, "text", None):
+                    chunks.append(event.text)
             return "".join(chunks).strip()
 
         try:

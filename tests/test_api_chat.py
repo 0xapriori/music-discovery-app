@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from server.api_v1 import ApiV1Deps, get_deps
 from server.main import create_app
+from src.agents.conversation import StreamEvent
 from src.discovery.playlist_import import ImportedArtist, PlaylistImportResult
 from src.services.chat_service import ChatService, extract_playlist_url, parse_chat_recommendations
 from src.services.picks_service import PicksService
 from src.storage.file_storage import FileStorage
 from src.storage.picks import FilePicksStore
-
-
-@dataclass
-class _FakeEvent:
-    type: str
-    content: str = ""
 
 
 class _FakeSession:
@@ -39,7 +33,7 @@ class _FakeSession:
         if prompt.startswith("[SYSTEM]"):
             return
         self.last_slate = dict(self._slate)
-        yield _FakeEvent(type="text", content=self._reply)
+        yield StreamEvent(type="text_delta", text=self._reply)
 
     async def close(self) -> None:
         self.closed = True
