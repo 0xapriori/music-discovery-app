@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+MIX_PREFERENCES: tuple[str, ...] = ("balanced", "deep", "safe")
+
 
 class ArtistProfile(BaseModel):
     """An artist the user knows and likes, with reasons why."""
@@ -38,6 +40,22 @@ class TasteProfile(BaseModel):
     anti_preferences: list[str] = Field(
         default_factory=list,
         description="Things the user explicitly dislikes",
+    )
+    liked_artists: list[str] = Field(
+        default_factory=list,
+        description="Recommended artists the user said they love",
+    )
+    disliked_artists: list[str] = Field(
+        default_factory=list,
+        description="Recommended artists the user said they do not like",
+    )
+    mix_preference: str = Field(
+        default="balanced",
+        description="Recommendation mix: 'balanced', 'deep' or 'safe'",
+    )
+    weekly_picks: bool = Field(
+        default=False,
+        description="Whether the user opted in to weekly picks",
     )
 
     @property

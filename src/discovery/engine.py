@@ -6,11 +6,12 @@ import asyncio
 import json
 import logging
 import re
+import time
 
 from thefuzz import fuzz
 
 from .bandcamp import BandcampClient, bandcamp_available
-from .deezer import DeezerClient
+from .cache import MISS, POSITIVE_TTL, TTLCache
 from .discogs import DiscogsClient
 from .fantano import FantanoClient
 from .listenbrainz import ListenBrainzClient
@@ -52,21 +53,52 @@ def _matches_known_artist(candidate: str, known_names: set[str]) -> bool:
     return False
 
 
-# Popularity tiers, by Deezer fan count.
-_ESTABLISHED_MIN_FANS = 50_000
-_MID_MIN_FANS = 5_000
+# Popularity tiers, by ListenBrainz listener count (total_user_count).
+# Calibrated on 2026-12-06 against ListenBrainz listener counts for a 26-artist
+# reference set labelled with the old Deezer-fan tiers (50k / 5k fans): these
+# cut-offs reproduce 23 of the 26 old labels (misses: Danny Brown 54.8k ->
+# mid; Mach-Hommy 3.7k and clipping. 5.7k -> deep_cut).
+ESTABLISHED_MIN_LISTENERS = 100_000
+MID_MIN_LISTENERS = 20_000
 
-# How many picks of each tier go into one recommendation round.
-_SLATE_QUOTA = {"established": 2, "mid": 3, "deep_cut": 3}
+# Discogs/Bandcamp-only candidates have no MBID; resolve this many of the
+# strongest ones through MusicBrainz search (1 req/s) to get listener counts.
+_MAX_MBID_LOOKUPS = 10
+_MBID_LOOKUP_WINDOW = 30  # ...but only among the top-ranked this many
+_SIMILAR_PER_SEED = 60
+_ALBUMS_PER_ARTIST = 10
+
+# How many picks of each tier go into one recommendation round, per mix.
+_MIX_QUOTAS: dict[str, dict[str, int]] = {
+    "balanced": {"established": 2, "mid": 3, "deep_cut": 3},
+    "deep": {"established": 0, "mid": 2, "deep_cut": 6},
+    "safe": {"established": 4, "mid": 3, "deep_cut": 1},
+}
+_SLATE_QUOTA = _MIX_QUOTAS["balanced"]  # default; kept for older imports
 _SLATE_SIZE = sum(_SLATE_QUOTA.values())
 
+# Order used to fill a tier that runs short. Established artists come last,
+# so in "deep" mode they are only ever a last resort.
+_FILL_ORDER = ("deep_cut", "mid", "unknown", "established")
 
-def _tier_for(fans: int | None) -> str:
-    if fans is None:
+# The Discogs label graph is slow (~15 s uncached) and eats the shared Discogs
+# quota; only run it when the similar-artist source came back thin.
+_LABEL_SEARCH_MIN_SIMILAR = 25
+
+_SOURCE_TIMEOUT = 30  # seconds per discovery source
+
+
+def quota_for_mix(mix: str | None) -> dict[str, int]:
+    """Tier quota for a mix name; unknown values fall back to "balanced"."""
+    return dict(_MIX_QUOTAS.get((mix or "").strip().lower(), _MIX_QUOTAS["balanced"]))
+
+
+def _tier_for(listeners: int | None) -> str:
+    if listeners is None:
         return "unknown"
-    if fans >= _ESTABLISHED_MIN_FANS:
+    if listeners >= ESTABLISHED_MIN_LISTENERS:
         return "established"
-    if fans >= _MID_MIN_FANS:
+    if listeners >= MID_MIN_LISTENERS:
         return "mid"
     return "deep_cut"
 
@@ -80,15 +112,16 @@ class DiscoveryEngine:
         discogs: DiscogsClient,
         scaruffi: ScaruffiClient | None = None,
         fantano: FantanoClient | None = None,
-        deezer: DeezerClient | None = None,
         listenbrainz: ListenBrainzClient | None = None,
     ) -> None:
         self.bandcamp = bandcamp
         self.discogs = discogs
         self.scaruffi = scaruffi
         self.fantano = fantano or FantanoClient()
-        self.deezer = deezer or DeezerClient()
         self.listenbrainz = listenbrainz or ListenBrainzClient()
+        # Bandcamp artist URL lookups (shared by every call; found URLs only,
+        # since the client cannot tell "not found" from a failed request).
+        self._bandcamp_url_cache = TTLCache(max_entries=5_000)
 
     async def discover(
         self,
@@ -97,6 +130,7 @@ class DiscoveryEngine:
         known_artist_names: list[str] | None = None,
         seed_bandcamp_urls: list[str] | None = None,
         seed_artists: list[str] | None = None,
+        mix: str = "balanced",
     ) -> list[DiscoveryCandidate]:
         """Run the full discovery pipeline.
 
@@ -108,53 +142,84 @@ class DiscoveryEngine:
             seed_artists: Artists to branch out from — the ones the request is
                 about plus a rotating sample of the user's taste profile. These
                 drive the similar-artist and label searches.
+            mix: "balanced" (2 established / 3 mid / 3 deep cuts), "deep"
+                (0 / 2 / 6) or "safe" (4 / 3 / 1). Unknown values -> balanced.
+
+        Safe to call from many asyncio tasks at once on one shared engine: no
+        per-call state is kept on `self`.
 
         Returns:
             Deduplicated list of DiscoveryCandidates sorted by signal strength.
         """
         known = {n.lower() for n in (known_artist_names or [])}
         styles = styles or []
-
-        # Run all discovery sources in parallel
-        tasks = []
-
-        # 1. Bandcamp tag search (skipped while Bandcamp is serving its bot-check)
-        if tags and bandcamp_available():
-            tasks.append(self._bandcamp_tag_search(tags))
-
-        # 2. Discogs style search
-        if styles:
-            tasks.append(self._discogs_style_search(styles))
+        quota = quota_for_mix(mix)
 
         # Seeds: explicit ones first; otherwise fall back to the first known artist
         seeds = [n for n in (seed_artists or []) if n and n.strip()]
         if not seeds and known_artist_names:
             seeds = list(known_artist_names)[:1]
 
-        # 3. Discogs label traversal (one seed — it is the slowest source)
-        if seeds:
-            tasks.append(self._label_graph_discovery(seeds[:1], seed_styles=styles))
+        def timed(coro):
+            return asyncio.wait_for(coro, timeout=_SOURCE_TIMEOUT)
 
-        # 4. Similar artists for every seed (Deezer + ListenBrainz)
-        if seeds:
-            tasks.append(self._similar_artist_discovery(seeds[:4]))
-
-        # Load Scaruffi index (for scoring candidates later)
-        if self.scaruffi:
-            await self.scaruffi.load_index()
-
-        # Run all sources with a 30-second timeout each — return whatever we have.
-        # (Label traversal on Discogs takes ~15s uncached; 15s cut it off.)
-        results = await asyncio.gather(
-            *[asyncio.wait_for(t, timeout=30) for t in tasks],
-            return_exceptions=True,
-        )
-
-        # Flatten all candidates
+        # Background sources start immediately and run while the similar-artist
+        # search (the main source) is awaited below.
+        background: list[asyncio.Task] = []
+        scaruffi_task: asyncio.Task | None = None
         all_candidates: list[DiscoveryCandidate] = []
+        try:
+            # Scaruffi index (for scoring candidates later)
+            if self.scaruffi:
+                scaruffi_task = asyncio.create_task(self.scaruffi.load_index())
+
+            # 1. Bandcamp tag search (skipped while Bandcamp is serving its bot-check)
+            if tags and bandcamp_available():
+                background.append(asyncio.create_task(timed(self._bandcamp_tag_search(tags))))
+
+            # 2. Discogs style search
+            if styles:
+                background.append(asyncio.create_task(timed(self._discogs_style_search(styles))))
+
+            # 3. Similar artists for every seed (ListenBrainz)
+            if seeds:
+                try:
+                    similar = await timed(self._similar_artist_discovery(seeds[:4]))
+                except Exception as e:  # includes the timeout
+                    logger.warning("Similar-artist discovery failed: %r", e)
+                    similar = []
+                all_candidates.extend(similar)
+
+                # 4. Discogs label traversal (one seed, slowest source) — only
+                #    when the similar-artist results are thin.
+                distinct = len({c.artist_name.lower().strip() for c in similar})
+                if distinct < _LABEL_SEARCH_MIN_SIMILAR:
+                    logger.info(
+                        "Similar-artist source gave %d artists (< %d): running label search",
+                        distinct, _LABEL_SEARCH_MIN_SIMILAR,
+                    )
+                    background.append(
+                        asyncio.create_task(
+                            timed(self._label_graph_discovery(seeds[:1], seed_styles=styles))
+                        )
+                    )
+                else:
+                    logger.info(
+                        "Similar-artist source gave %d artists: skipping label search", distinct
+                    )
+
+            # Return whatever each source produced within its timeout.
+            results = await asyncio.gather(*background, return_exceptions=True)
+            if scaruffi_task is not None:
+                await scaruffi_task
+        finally:
+            for t in background + ([scaruffi_task] if scaruffi_task else []):
+                if not t.done():
+                    t.cancel()
+
         for result in results:
-            if isinstance(result, Exception):
-                logger.exception("Discovery task failed: %s", result)
+            if isinstance(result, BaseException):
+                logger.warning("Discovery task failed: %r", result)
                 continue
             all_candidates.extend(result)
 
@@ -176,24 +241,29 @@ class DiscoveryEngine:
             reverse=True,
         )
 
-        # Popularity: fill in Deezer fan counts, then sort candidates into tiers
-        await self._enrich_popularity(merged, max_lookups=30)
+        # Popularity: ListenBrainz listener counts, then sort into tiers
+        await self._enrich_popularity(merged)
         for c in merged:
             c.tier = _tier_for(c.popularity)
 
         # Balanced slate first (a fixed mix of established / mid / deep cuts),
         # then everything else in signal order.
-        slate = self._build_slate(merged)
+        slate = self._build_slate(merged, quota)
         slate_ids = {id(c) for c in slate}
         ordered = slate + [c for c in merged if id(c) not in slate_ids]
 
-        # Real album titles and Bandcamp URLs for the slate only (keeps it fast)
-        await self._enrich_albums(slate)
+        # Real album titles, cover art and Bandcamp URLs for the slate only.
+        # Albums use the MusicBrainz throttle, Bandcamp its own: run together.
+        jobs = [self._enrich_albums(slate)]
         if bandcamp_available():
-            await self._enrich_bandcamp_urls(slate, max_lookups=5)
+            jobs.append(self._enrich_bandcamp_urls(slate, max_lookups=5))
+        t_enrich = time.monotonic()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        logger.info("Slate enrichment (albums, covers, Bandcamp): %.1fs", time.monotonic() - t_enrich)
 
         logger.info(
-            "Discovery complete: %d candidates from %d raw results; slate tiers: %s",
+            "Discovery complete (mix=%s): %d candidates from %d raw results; slate tiers: %s",
+            mix,
             len(merged),
             len(all_candidates),
             ", ".join(f"{c.artist_name} [{c.tier}]" for c in slate),
@@ -289,45 +359,29 @@ class DiscoveryEngine:
     async def _similar_artist_discovery(
         self, seeds: list[str]
     ) -> list[DiscoveryCandidate]:
-        """Artists similar to each seed, from Deezer and ListenBrainz.
+        """Artists similar to each seed, from ListenBrainz listening sessions.
 
-        A candidate reached from several seeds, or from both sources, is merged
-        later and gains signal strength each time — that is how the user's own
-        taste steers the ranking.
+        A candidate reached from several seeds is merged later and gains signal
+        strength each time — that is how the user's own taste steers the
+        ranking. Up to 60 rows per seed: smaller artists sit further down.
         """
 
-        async def from_deezer(seed: str) -> list[DiscoveryCandidate]:
-            artist = await self.deezer.find_artist(seed)
-            if artist is None:
-                logger.info("Deezer: no match for seed %r", seed)
-                return []
-            related = await self.deezer.related(artist.deezer_id)
-            return [
-                DiscoveryCandidate(
-                    artist_name=r.name,
-                    discovery_source=f"deezer_similar_to_{seed}",
-                    signal_strength=1,
-                    deezer_id=r.deezer_id,
-                    popularity=r.fans,
-                    similar_to=[seed],
-                )
-                for r in related
-            ]
-
         async def from_listenbrainz(seed: str) -> list[DiscoveryCandidate]:
-            similar = await self.listenbrainz.similar_artists(seed, limit=25)
+            similar = await self.listenbrainz.similar_artists(seed, limit=_SIMILAR_PER_SEED)
             return [
                 DiscoveryCandidate(
-                    artist_name=name,
+                    artist_name=s.name,
                     discovery_source=f"listenbrainz_similar_to_{seed}",
                     signal_strength=1,
                     similar_to=[seed],
+                    mbid=s.mbid,
                 )
-                for name, _score in similar
+                for s in similar
             ]
 
-        jobs = [from_deezer(s) for s in seeds] + [from_listenbrainz(s) for s in seeds]
-        results = await asyncio.gather(*jobs, return_exceptions=True)
+        results = await asyncio.gather(
+            *[from_listenbrainz(s) for s in seeds], return_exceptions=True
+        )
 
         candidates: list[DiscoveryCandidate] = []
         for res in results:
@@ -341,51 +395,73 @@ class DiscoveryEngine:
         )
         return candidates
 
-    async def _enrich_popularity(
-        self, candidates: list[DiscoveryCandidate], max_lookups: int = 30
-    ) -> None:
-        """Look up Deezer fan counts for the strongest candidates that lack one."""
-        todo = [c for c in candidates if c.popularity is None][:max_lookups]
-        if not todo:
+    async def _enrich_popularity(self, candidates: list[DiscoveryCandidate]) -> None:
+        """Listener counts for every candidate with an MBID, in one batched call.
+
+        `candidates` must be sorted strongest-first. The strongest few without
+        an MBID (Discogs / Bandcamp finds) are resolved through MusicBrainz
+        search first (throttled, cached).
+        """
+        todo = [c for c in candidates[:_MBID_LOOKUP_WINDOW] if not c.mbid][:_MAX_MBID_LOOKUPS]
+
+        async def resolve(c: DiscoveryCandidate) -> None:
+            c.mbid = await self.listenbrainz.find_mbid_safe(c.artist_name)
+
+        if todo:
+            await asyncio.gather(*[resolve(c) for c in todo])
+
+        mbids = [c.mbid for c in candidates if c.mbid]
+        if not mbids:
             return
-
-        async def lookup(c: DiscoveryCandidate) -> None:
-            artist = await self.deezer.find_artist(c.artist_name)
-            if artist is not None:
-                c.deezer_id = artist.deezer_id
-                c.popularity = artist.fans
-
-        await asyncio.gather(*[lookup(c) for c in todo], return_exceptions=True)
+        counts = await self.listenbrainz.popularity(mbids)
+        for c in candidates:
+            if c.mbid and c.mbid in counts:
+                c.popularity = counts[c.mbid]
 
     async def _enrich_albums(self, candidates: list[DiscoveryCandidate]) -> None:
-        """Attach real album titles so recommendations never invent one."""
+        """Attach real studio-album titles and Cover Art Archive covers."""
 
         async def lookup(c: DiscoveryCandidate) -> None:
-            if c.deezer_id is not None and not c.albums:
-                c.albums = await self.deezer.top_albums(c.deezer_id, limit=2)
+            if not c.mbid:
+                c.mbid = await self.listenbrainz.find_mbid_safe(c.artist_name)
+            if not c.mbid or c.albums:
+                return
+            albums = await self.listenbrainz.top_albums(c.mbid, limit=_ALBUMS_PER_ARTIST)
+            c.albums = [a.label() for a in albums]
+            c.album_covers = {a.label(): a.cover_url for a in albums if a.cover_url}
+            if albums and albums[0].cover_url:
+                c.cover_url = albums[0].cover_url
 
         await asyncio.gather(*[lookup(c) for c in candidates], return_exceptions=True)
 
     @staticmethod
-    def _build_slate(candidates: list[DiscoveryCandidate]) -> list[DiscoveryCandidate]:
+    def _build_slate(
+        candidates: list[DiscoveryCandidate],
+        quota: dict[str, int] | None = None,
+    ) -> list[DiscoveryCandidate]:
         """Pick a fixed mix of established, mid-size and deep-cut artists.
 
         `candidates` must already be sorted strongest-first and have tiers set.
-        Each tier contributes its quota; if a tier runs short, the gap is filled
-        from the others (smaller artists first, then artists not on Deezer).
+        `quota` maps tier -> count (default: the "balanced" mix). Each tier
+        contributes its quota; if a tier runs short, the gap is filled from the
+        others: deep cuts, then mid, then artists without listener data, and established
+        artists only as a last resort.
         """
+        quota = quota if quota is not None else _SLATE_QUOTA
+        size = sum(quota.values())
+
         by_tier: dict[str, list[DiscoveryCandidate]] = {}
         for c in candidates:
             by_tier.setdefault(c.tier, []).append(c)
 
         picked: dict[str, list[DiscoveryCandidate]] = {
-            tier: by_tier.get(tier, [])[:quota] for tier, quota in _SLATE_QUOTA.items()
+            tier: by_tier.get(tier, [])[: max(n, 0)] for tier, n in quota.items()
         }
         chosen = {id(c) for group in picked.values() for c in group}
 
-        shortfall = _SLATE_SIZE - len(chosen)
+        shortfall = size - len(chosen)
         fillers: list[DiscoveryCandidate] = []
-        for tier in ("deep_cut", "mid", "unknown", "established"):
+        for tier in _FILL_ORDER:
             for c in by_tier.get(tier, []):
                 if shortfall <= 0:
                     break
@@ -396,7 +472,7 @@ class DiscoveryEngine:
 
         # Interleave tiers so the list does not read as "famous first"
         slate: list[DiscoveryCandidate] = []
-        groups = [picked["mid"], picked["deep_cut"], picked["established"]]
+        groups = [picked.get("mid", []), picked.get("deep_cut", []), picked.get("established", [])]
         for i in range(max((len(g) for g in groups), default=0)):
             for g in groups:
                 if i < len(g):
@@ -424,8 +500,8 @@ class DiscoveryEngine:
 
             # Check for fuzzy duplicates in already-merged
             match_key = None
-            for existing_key in merged:
-                if fuzz.ratio(key, existing_key) >= 85:
+            for existing_key, existing_c in merged.items():
+                if (c.mbid and c.mbid == existing_c.mbid) or fuzz.ratio(key, existing_key) >= 85:
                     match_key = existing_key
                     break
 
@@ -449,9 +525,10 @@ class DiscoveryEngine:
                     existing.tags = list(set(existing.tags + c.tags))
                 if c.bio and not existing.bio:
                     existing.bio = c.bio
+                if not existing.mbid and c.mbid:
+                    existing.mbid = c.mbid
                 if existing.popularity is None and c.popularity is not None:
                     existing.popularity = c.popularity
-                    existing.deezer_id = c.deezer_id
                 for seed in c.similar_to:
                     if seed not in existing.similar_to:
                         existing.similar_to.append(seed)
@@ -532,7 +609,16 @@ class DiscoveryEngine:
                 continue
             if count >= max_lookups:
                 break
-            url = await self.bandcamp.find_artist_url(c.artist_name)
+            key = c.artist_name.lower().strip()
+            url = self._bandcamp_url_cache.get(key)
+            if url is MISS:
+                try:
+                    url = await self.bandcamp.find_artist_url(c.artist_name)
+                except Exception as e:  # e.g. the bot-check cooldown kicked in
+                    logger.warning("Bandcamp URL lookup stopped: %r", e)
+                    break
+                count += 1
+                if url:
+                    self._bandcamp_url_cache.set(key, url, ttl=POSITIVE_TTL)
             if url:
                 c.bandcamp_url = url
-            count += 1

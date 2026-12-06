@@ -54,11 +54,18 @@ class DiscoveryCandidate:
     discovery_source: str = ""  # "bandcamp_tag", "bandcamp_fan_graph", "discogs_label"
     signal_strength: int = 1  # how many independent sources found this artist
     bio: str = ""
-    deezer_id: int | None = None
-    popularity: int | None = None  # Deezer fan count; None = not found on Deezer
+    mbid: str | None = None  # MusicBrainz artist id
+    popularity: int | None = None  # ListenBrainz listeners (total_user_count); None = no data
     tier: str = ""  # "established" | "mid" | "deep_cut" | "unknown", set by the engine
     similar_to: list[str] = field(default_factory=list)  # the user's artists that led here
     albums: list[str] = field(default_factory=list)  # real album titles, "Title (Year)"
+    # For display cards only (never sent to the language model via to_dict):
+    cover_url: str | None = None  # Cover Art Archive front cover of the first album
+    album_covers: dict[str, str] = field(default_factory=dict)  # album string -> cover URL
+
+    @property
+    def musicbrainz_url(self) -> str | None:
+        return f"https://musicbrainz.org/artist/{self.mbid}" if self.mbid else None
 
     def to_dict(self) -> dict:
         """Serialize for LLM consumption."""
@@ -85,9 +92,17 @@ class DiscoveryCandidate:
         if self.tier:
             d["tier"] = self.tier
         if self.popularity is not None:
-            d["deezer_fans"] = self.popularity
+            d["listeners"] = self.popularity
         if self.similar_to:
             d["similar_to"] = self.similar_to
         if self.albums:
             d["albums"] = self.albums
+        return d
+
+    def to_card_dict(self) -> dict:
+        """Everything in to_dict() plus artwork and links, for rendering cards."""
+        d = self.to_dict()
+        d["cover_url"] = self.cover_url
+        d["album_covers"] = dict(self.album_covers)
+        d["musicbrainz_url"] = self.musicbrainz_url
         return d

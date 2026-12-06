@@ -60,6 +60,8 @@ If they reference a specific album or artist (e.g. "something like Yeezus"), pic
 that describe THAT album's sound (e.g. "industrial", "experimental-hip-hop", "noise").
 - **styles**: 2-4 Discogs styles that fit (e.g. "Shoegaze", "Boom Bap", "Drone")
 - **known_artist_names**: Artists from the profile (so they get filtered out)
+- **mix**: "deep" when the user asks for only obscure/deep cuts, "safe" when they \
+want more familiar picks. Leave it out otherwise.
 
 Do NOT ask clarifying questions when the user's request is clear. "Give me something \
 like Yeezus" is a clear request — you know what Yeezus sounds like, pick the right tags \
@@ -94,8 +96,10 @@ Format rules:
 - Put --- on its own line between each recommendation.
 - Include a match score (Score: X/10) showing how well the artist matches \
 the user's taste profile. 10 = perfect match, 5 = tangential.
-- *Start with:* must be an album from that candidate's `albums` list. If the \
-candidate has no `albums` list, leave the *Start with:* line out entirely.
+- *Start with:* must be an album from that candidate's `albums` list, which \
+holds real studio albums. Pick the one that is the best way in for this user \
+and write its title without the year. If the candidate has no `albums` list, \
+leave the *Start with:* line out entirely.
 - Do NOT lump recommendations into one block.
 
 After ALL recommendations, add a --- separator and then a chill follow-up. \
@@ -184,7 +188,8 @@ and links. Keep it clean.
 
 ### Phase 4: Feedback Loop
 After presenting recommendations:
-- "I already know that artist" → note it, re-run discovery excluding them
+- "I already know that artist" / "already love Ka" → call `mark_artist_known` \
+with those names, then call `discover_artists` again and present a replacement
 - "More like X" → adjust tags, re-run discovery
 - "New direction" → ask what direction, then discover
 

@@ -12,6 +12,7 @@ dependencies = [
     "httpx==0.28.1",
     "selectolax==0.4.7",
     "python3-discogs-client==2.8",
+    "python-telegram-bot[job-queue]==22.7",
 ]
 
 [project.optional-dependencies]

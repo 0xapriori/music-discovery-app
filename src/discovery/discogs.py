@@ -1,7 +1,8 @@
 """Async Discogs API client for music discovery.
 
-Wraps the synchronous python3-discogs-client SDK with asyncio.to_thread()
-to provide non-blocking access to Discogs search, artist, and label data.
+Wraps the synchronous python3-discogs-client SDK with asyncio.to_thread() (via
+_discogs_call, under one process-wide rate limiter) to provide non-blocking
+access to Discogs search, artist, and label data.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import json
 import logging
 import os
 import time
+from collections import deque
 from pathlib import Path
+from typing import Any, Callable
 
 from discogs_client import Client as DiscogsSDK
 
@@ -30,6 +33,51 @@ _MAJOR_LABELS = {
     "parlophone", "decca", "sub pop", "xl recordings", "rhino",
     "warner bros.", "warner bros. records",
 }
+
+
+class SlidingWindowLimiter:
+    """Allow at most `max_calls` acquisitions in any `period`-second window.
+
+    Waiters queue on one lock, so they are released in arrival order.
+    """
+
+    def __init__(
+        self,
+        max_calls: int,
+        period: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_calls = max_calls
+        self.period = period
+        self._clock = clock
+        self._calls: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        async with self._lock:
+            while True:
+                now = self._clock()
+                while self._calls and now - self._calls[0] >= self.period:
+                    self._calls.popleft()
+                if len(self._calls) < self.max_calls:
+                    self._calls.append(now)
+                    return
+                await asyncio.sleep(self.period - (now - self._calls[0]) + 0.01)
+
+
+# One limiter for the whole process: Discogs allows 60 authenticated requests
+# per minute per token, and every user shares the token. Stay under 55.
+DISCOGS_LIMITER = SlidingWindowLimiter(max_calls=55, period=60.0)
+
+
+async def _discogs_call(fn: Callable[[], Any]) -> Any:
+    """Run one blocking SDK call in a worker thread, under the global limiter.
+
+    Every SDK touch goes through here. Some (lazy attribute reads) may not hit
+    the network; counting them anyway keeps the limiter conservative.
+    """
+    await DISCOGS_LIMITER.acquire()
+    return await asyncio.to_thread(fn)
 
 
 class DiscogsClient:
@@ -75,8 +123,8 @@ class DiscogsClient:
                 if genre:
                     kwargs["genre"] = genre
 
-                results = await asyncio.to_thread(lambda kw=kwargs: self._sdk.search("", **kw))
-                page = await asyncio.to_thread(lambda r=results: list(r.page(1)))
+                results = await _discogs_call(lambda kw=kwargs: self._sdk.search("", **kw))
+                page = await _discogs_call(lambda r=results: list(r.page(1)))
 
                 for release in page:
                     release_genres = release.data.get("genre", [])
@@ -126,9 +174,9 @@ class DiscogsClient:
         Returns None if the artist cannot be found or the request fails.
         """
         try:
-            art = await asyncio.to_thread(lambda: self._sdk.artist(artist_id))
-            name = await asyncio.to_thread(lambda: art.name)
-            profile = await asyncio.to_thread(lambda: art.profile or "")
+            art = await _discogs_call(lambda: self._sdk.artist(artist_id))
+            name = await _discogs_call(lambda: art.name)
+            profile = await _discogs_call(lambda: art.profile or "")
 
             # Grab genres/styles/labels from the artist's first page of releases
             genres: set[str] = set()
@@ -136,7 +184,7 @@ class DiscogsClient:
             labels: set[str] = set()
 
             try:
-                releases = await asyncio.to_thread(lambda: list(art.releases.page(1))[:10])
+                releases = await _discogs_call(lambda: list(art.releases.page(1))[:10])
                 for rel in releases:
                     data = rel.data
                     # Artist releases list items have 'label' as a string
@@ -147,11 +195,11 @@ class DiscogsClient:
                     # list items may not; fetch the release if needed
                     if data.get("type") == "release":
                         try:
-                            full = await asyncio.to_thread(
+                            full = await _discogs_call(
                                 lambda rid=data["id"]: self._sdk.release(rid)
                             )
-                            full_genres = await asyncio.to_thread(lambda f=full: f.genres or [])
-                            full_styles = await asyncio.to_thread(lambda f=full: f.styles or [])
+                            full_genres = await _discogs_call(lambda f=full: f.genres or [])
+                            full_styles = await _discogs_call(lambda f=full: f.styles or [])
                             genres.update(full_genres)
                             styles.update(full_styles)
                         except Exception:
@@ -181,17 +229,17 @@ class DiscogsClient:
         Returns None if the artist cannot be found.
         """
         try:
-            results = await asyncio.to_thread(
+            results = await _discogs_call(
                 lambda: self._sdk.search(artist_name, type="artist", per_page=5)
             )
-            page = await asyncio.to_thread(lambda: list(results.page(1)))
+            page = await _discogs_call(lambda: list(results.page(1)))
             if not page:
                 return None
 
             artist = page[0]
-            art_obj = await asyncio.to_thread(lambda: self._sdk.artist(artist.id))
-            name = await asyncio.to_thread(lambda: art_obj.name)
-            profile = await asyncio.to_thread(lambda: art_obj.profile or "")
+            art_obj = await _discogs_call(lambda: self._sdk.artist(artist.id))
+            name = await _discogs_call(lambda: art_obj.name)
+            profile = await _discogs_call(lambda: art_obj.profile or "")
 
             masters: list[dict] = []
             seen_titles: set[str] = set()
@@ -199,11 +247,11 @@ class DiscogsClient:
             # Also collect release-level format hints for fallback classification
             release_formats: dict[str, str] = {}  # title_lower -> format string
 
-            total_pages = await asyncio.to_thread(lambda: art_obj.releases.pages)
+            total_pages = await _discogs_call(lambda: art_obj.releases.pages)
 
             for page_num in range(1, min(total_pages + 1, 4)):
                 try:
-                    rel_page = await asyncio.to_thread(
+                    rel_page = await _discogs_call(
                         lambda p=page_num: list(art_obj.releases.page(p))
                     )
                 except Exception:
@@ -267,17 +315,17 @@ class DiscogsClient:
             List of dicts with keys ``name`` and ``id`` for each label found.
         """
         try:
-            results = await asyncio.to_thread(
+            results = await _discogs_call(
                 lambda: self._sdk.search(artist_name, type="artist", per_page=5)
             )
-            page = await asyncio.to_thread(lambda: list(results.page(1)))
+            page = await _discogs_call(lambda: list(results.page(1)))
             if not page:
                 logger.info("get_artist_labels: no artist found for %r", artist_name)
                 return []
 
             artist = page[0]
-            artist_obj = await asyncio.to_thread(lambda: self._sdk.artist(artist.id))
-            releases = await asyncio.to_thread(lambda: list(artist_obj.releases.page(1)))
+            artist_obj = await _discogs_call(lambda: self._sdk.artist(artist.id))
+            releases = await _discogs_call(lambda: list(artist_obj.releases.page(1)))
 
             label_names: dict[str, int | None] = {}
             for rel in releases:
@@ -290,10 +338,10 @@ class DiscogsClient:
             label_list: list[dict] = []
             for lname in label_names:
                 try:
-                    lresults = await asyncio.to_thread(
+                    lresults = await _discogs_call(
                         lambda ln=lname: self._sdk.search(ln, type="label", per_page=1)
                     )
-                    lpage = await asyncio.to_thread(lambda lr=lresults: list(lr.page(1)))
+                    lpage = await _discogs_call(lambda lr=lresults: list(lr.page(1)))
                     if lpage:
                         label_list.append({"name": lpage[0].name, "id": lpage[0].id})
                     else:
@@ -322,16 +370,16 @@ class DiscogsClient:
             De-duplicated list of DiscogsArtist from the label's catalog.
         """
         try:
-            label = await asyncio.to_thread(lambda: self._sdk.label(label_id))
-            label_name = await asyncio.to_thread(lambda: label.name)
-            releases = await asyncio.to_thread(lambda: label.releases)
+            label = await _discogs_call(lambda: self._sdk.label(label_id))
+            label_name = await _discogs_call(lambda: label.name)
+            releases = await _discogs_call(lambda: label.releases)
 
             seen_artists: dict[str, DiscogsArtist] = {}
             page_num = 1
 
             while len(seen_artists) < limit:
                 try:
-                    page = await asyncio.to_thread(
+                    page = await _discogs_call(
                         lambda p=page_num: list(releases.page(p))
                     )
                 except Exception:

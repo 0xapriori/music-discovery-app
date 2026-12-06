@@ -15,6 +15,8 @@ from dataclasses import dataclass
 import httpx
 from thefuzz import fuzz
 
+from .cache import MISS, POSITIVE_TTL, TTLCache
+
 logger = logging.getLogger(__name__)
 
 _BASE = "https://scaruffi.com"
@@ -43,6 +45,10 @@ class ScaruffiClient:
         # Artist name (lowercase) -> page URL
         self._index: dict[str, str] = {}
         self._index_loaded = False
+        # Many concurrent discoveries share one client: load the index once.
+        self._index_lock = asyncio.Lock()
+        # Parsed ratings per artist page URL (network failures are not cached).
+        self._page_cache = TTLCache(max_entries=2_000)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -71,7 +77,12 @@ class ScaruffiClient:
         """Load the master artist index from groups.html. ~8000 artists, one HTTP call."""
         if self._index_loaded:
             return
+        async with self._index_lock:
+            if self._index_loaded:  # another task loaded it while we waited
+                return
+            await self._load_index_unlocked()
 
+    async def _load_index_unlocked(self) -> None:
         try:
             resp = await self._get(_GROUPS_URL)
             entries = re.findall(
@@ -174,9 +185,21 @@ class ScaruffiClient:
                 found[name] = []
                 continue
 
+            # Cache hits count against max_lookups too, so repeated searches
+            # rank the same way (and a repeat search fetches nothing new).
+            cached = self._page_cache.get(url)
+            if cached is not MISS:
+                found[name] = [
+                    ScaruffiRating(artist=name, album=r.album, rating=r.rating, url=url)
+                    for r in cached
+                ]
+                lookups_done += 1
+                continue
+
             try:
                 resp = await self._get(url)
                 ratings = self._parse_ratings(resp.text, name, url)
+                self._page_cache.set(url, ratings, ttl=POSITIVE_TTL)
                 found[name] = ratings
                 lookups_done += 1
             except Exception:

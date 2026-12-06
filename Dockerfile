@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir . python-telegram-bot==22.7
+RUN pip install --no-cache-dir . "python-telegram-bot[job-queue]==22.7"
 
 COPY src/ src/
 COPY server/ server/

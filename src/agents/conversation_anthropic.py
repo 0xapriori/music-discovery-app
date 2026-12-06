@@ -67,6 +67,12 @@ class AnthropicConversationEngine:
         self.client = client
         self.model = model
         self.system = system
+        # Sent as one cached block. Tools render before system, so this
+        # breakpoint caches tool definitions + system prompt together. Built
+        # once so the prefix is byte-identical on every call.
+        self._system_blocks: list[dict[str, Any]] = [
+            {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
+        ]
         self.tools = tool_definitions
         self.tool_handlers = tool_handlers
         self.messages: list[dict[str, Any]] = []
@@ -85,8 +91,9 @@ class AnthropicConversationEngine:
         head = self.messages[:2]
         # If the first reply is itself a tool call, its tool_result lives in
         # message 3, which may be trimmed. Keep only the prime in that case.
+        # Stand in a short text reply so user/assistant turns still alternate.
         if len(head) == 2 and _has_block(head[1], "tool_use"):
-            head = head[:1]
+            head = [head[0], {"role": "assistant", "content": [{"type": "text", "text": "Got it."}]}]
         tail = self.messages[-(_MAX_HISTORY - 2):]
 
         # The tail must start with a plain user turn. A user message carrying
@@ -122,7 +129,7 @@ class AnthropicConversationEngine:
                 try:
                     response = await self.client.messages.create(
                         model=self.model,
-                        system=self.system,
+                        system=self._system_blocks,
                         messages=self.messages,
                         tools=self.tools,
                         # Thinking counts toward max_tokens on current models,
@@ -138,16 +145,43 @@ class AnthropicConversationEngine:
                     else:
                         raise
 
+            usage = getattr(response, "usage", None)
+            if usage is not None:
+                cache_read = getattr(usage, "cache_read_input_tokens", None)
+                cache_write = getattr(usage, "cache_creation_input_tokens", None)
+                if cache_read is not None or cache_write is not None:
+                    logger.info(
+                        "Anthropic usage: input=%s output=%s cache_read=%s cache_creation=%s",
+                        getattr(usage, "input_tokens", None),
+                        getattr(usage, "output_tokens", None),
+                        cache_read,
+                        cache_write,
+                    )
+
             # The model can decline a request outright; the reply is then empty
             # and must not go into history (an empty assistant turn is invalid).
-            if response.stop_reason == "refusal" or not response.content:
+            refused = response.stop_reason == "refusal"
+            if refused or not response.content:
                 logger.warning("Empty or refused response (stop_reason=%s)", response.stop_reason)
-                if self.messages and self.messages[-1].get("role") == "user":
+                last = self.messages[-1] if self.messages else None
+                after_tool = last is not None and _has_block(last, "tool_result")
+                if after_tool:
+                    # The last message carries tool results. Removing it would
+                    # orphan the tool call before it, so close the turn with a
+                    # short assistant message instead.
+                    self.messages.append(
+                        {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}
+                    )
+                elif last is not None and last.get("role") == "user":
                     self.messages.pop()
-                yield StreamEvent(
-                    type="text_delta",
-                    text="I couldn't answer that one. Try asking it a different way?",
-                )
+                # An empty reply right after a tool ran (typically after saving
+                # recommendations) just means the model had nothing to add —
+                # the user already has their answer, so say nothing more.
+                if refused or not after_tool:
+                    yield StreamEvent(
+                        type="text_delta",
+                        text="I couldn't answer that one. Try asking it a different way?",
+                    )
                 yield StreamEvent(type="turn_complete")
                 break
 

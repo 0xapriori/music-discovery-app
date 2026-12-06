@@ -69,11 +69,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "discover_artists",
         "description": (
-            "Find new artists for the user. Searches similar-artist data (Deezer, "
-            "ListenBrainz) and Discogs styles and label rosters, steered by the "
+            "Find new artists for the user. Searches similar-artist data from "
+            "ListenBrainz and Discogs styles and label rosters, steered by the "
             "user's saved taste profile, which the application adds automatically. "
             "Returns a balanced slate of about 8 candidates. Each has a `tier` "
-            "(established, mid, deep_cut or unknown, from its Deezer fan count), "
+            "(established, mid, deep_cut or unknown, from its listener count), "
             "`similar_to` (which of the user's artists led to it) and, when "
             "available, `albums` (real album titles)."
         ),
@@ -105,8 +105,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "Artists the user already knows — these will be filtered out",
                 },
+                "mix": {
+                    "type": "string",
+                    "enum": ["balanced", "deep", "safe"],
+                    "description": (
+                        "Use \"deep\" when the user asks for only obscure/deep cuts, "
+                        "\"safe\" for more familiar picks; omit otherwise."
+                    ),
+                },
             },
             "required": ["tags"],
+        },
+    },
+    {
+        "name": "mark_artist_known",
+        "description": (
+            "Save artists the user says they already know (\"I know that one\", "
+            "\"already love Ka\") to their profile so they are never recommended "
+            "again. After calling it, run discover_artists again to find a replacement."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "artist_names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The artist names the user already knows, spelled as recommended",
+                },
+            },
+            "required": ["artist_names"],
         },
     },
     {
@@ -155,8 +182,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 # ---------------------------------------------------------------------------
 # Handler mapping — tool name → async callable(args: dict) -> result
-# Note: discover_artists handler is added dynamically by the orchestrator
-# since it needs the DiscoveryEngine instance.
+# Note: the discover_artists and mark_artist_known handlers are added
+# dynamically by the orchestrator, since they need the DiscoveryEngine
+# instance and the session's user id.
 # ---------------------------------------------------------------------------
 
 TOOL_HANDLERS: dict[str, Callable] = {
