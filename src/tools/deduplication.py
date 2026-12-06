@@ -1,10 +1,9 @@
-"""MCP tool for fuzzy artist deduplication."""
+"""Tool for fuzzy artist deduplication."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from claude_agent_sdk import tool
 from thefuzz import fuzz
 
 
@@ -52,15 +51,6 @@ def deduplicate_artist_list(
     return result
 
 
-@tool(
-    "deduplicate_artists",
-    "Remove duplicate artist names and filter out artists the user already knows. "
-    "Returns only genuinely new, unique artist names.",
-    {
-        "candidate_names": list,  # list of str
-        "known_artist_names": list,  # list of str
-    },
-)
 async def deduplicate_artists(args: dict[str, Any]) -> dict[str, Any]:
     candidates = args.get("candidate_names", [])
     known = args.get("known_artist_names", [])

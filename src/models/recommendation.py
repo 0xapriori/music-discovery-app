@@ -13,6 +13,10 @@ class Recommendation(BaseModel):
     why_youll_love_it: str = Field(description="Personalized paragraph connecting to user's taste")
     start_with_album: str = Field(default="")
     start_with_tracks: list[str] = Field(default_factory=list)
+    bandcamp_url: str | None = Field(
+        default=None,
+        description="Direct link to the artist's Bandcamp page",
+    )
     scored_artist: ScoredArtist | None = Field(
         default=None,
         description="Full scoring data backing this rec",

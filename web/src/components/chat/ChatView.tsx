@@ -125,19 +125,6 @@ export function ChatView() {
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-3 py-4"
       >
-        {/* Welcome message when no messages yet */}
-        {state.messages.length === 0 && !state.isAgentStreaming && connectionStatus === "connected" && !resumeUser && (
-          <div className="flex justify-start mb-3">
-            <div className="max-w-[85%] px-4 py-3 text-[15px] leading-relaxed bg-gray-100 dark:bg-gray-800 rounded-xl rounded-bl-sm">
-              <p>
-                Hello! I'd love to learn about your taste in music so I can find
-                new artists for you. What are some artists you've been really
-                into lately, and what draws you to them?
-              </p>
-            </div>
-          </div>
-        )}
-
         {state.messages.map((msg) => (
           <MessageBubble key={msg.id} message={msg} />
         ))}

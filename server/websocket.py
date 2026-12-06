@@ -1,4 +1,4 @@
-"""WebSocket handler wrapping DiscoverySession."""
+"""WebSocket handler wrapping DiscoverySession (Anthropic SDK / BYOK)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from .protocol import (
     RecommendationsFrame,
     ResponseComplete,
     SessionStarted,
+    StatusUpdate,
     TextChunk,
 )
 
@@ -50,6 +51,15 @@ COMMAND_MESSAGES = {
     ),
 }
 
+# Map tool names to discovery phase steps for the frontend progress indicator
+_TOOL_TO_STEP = {
+    "delegate_to_subagent": {
+        "web-discovery-agent": ("discovery", "web-discovery"),
+        "artist-analyst-agent": ("discovery", "analyzing"),
+        "recommendation-synthesizer": ("discovery", "writing"),
+    },
+}
+
 
 def _file_mtime(path: Path) -> float | None:
     """Return mtime of a file, or None if it doesn't exist."""
@@ -59,9 +69,14 @@ def _file_mtime(path: Path) -> float | None:
         return None
 
 
-async def _send_frame(ws: WebSocket, frame) -> None:
-    """Send a Pydantic model as JSON over the WebSocket."""
-    await ws.send_text(frame.model_dump_json())
+async def _send_frame(ws: WebSocket, frame) -> bool:
+    """Send a Pydantic model as JSON over the WebSocket. Returns False if client disconnected."""
+    try:
+        await ws.send_text(frame.model_dump_json())
+        return True
+    except (RuntimeError, WebSocketDisconnect):
+        # Client already disconnected
+        return False
 
 
 async def _check_file_changes(
@@ -97,30 +112,32 @@ async def _check_file_changes(
 
 
 async def handle_websocket(ws: WebSocket) -> None:
-    """Main WebSocket handler — one connection = one DiscoverySession."""
+    """Main WebSocket handler — one connection = one DiscoverySession.
+
+    No user API key needed — server uses its own LLM key.
+    Optionally pass ?resume=userid in the query string.
+    """
     await ws.accept()
 
-    # Extract resume param from query string
     resume_user = ws.query_params.get("resume")
+    user_id = resume_user or "default"
 
-    session = DiscoverySession()
+    session = DiscoverySession(user_id=user_id)
     session_id = str(uuid.uuid4())
 
     try:
         await session.start()
     except Exception as exc:
+        logger.exception("Failed to start DiscoverySession")
         await _send_frame(ws, ErrorFrame(message=str(exc), recoverable=False))
         await ws.close(code=1011, reason="Session start failed")
         return
-
-    user_id = resume_user or "default"
-    session.user_id = user_id
 
     await _send_frame(
         ws, SessionStarted(session_id=session_id, resumed_user=resume_user)
     )
 
-    # If resuming, send the resume system message
+    # --- Step 3: Send initial agent greeting ---
     if resume_user:
         system_msg = (
             f"[SYSTEM] Resuming session for user '{resume_user}'. "
@@ -128,8 +145,16 @@ async def handle_websocket(ws: WebSocket) -> None:
             "Summarize their taste profile briefly and ask what they'd like to do: "
             "get new recommendations, refine their profile, or explore a new direction."
         )
-        await _stream_response(ws, session, system_msg, user_id)
+    else:
+        system_msg = (
+            "[SYSTEM] Greet the user warmly. You are a music discovery agent. "
+            "Tell them you'd love to learn about their taste in music so you can "
+            "find new artists for them. Ask what artists they've been really into "
+            "lately and what draws them to those artists."
+        )
+    await _stream_response(ws, session, system_msg, user_id)
 
+    # --- Step 4: Message loop ---
     try:
         while True:
             raw = await ws.receive_text()
@@ -174,10 +199,7 @@ async def handle_websocket(ws: WebSocket) -> None:
                     )
                     await _stream_response(ws, session, system_msg, user_id)
                 elif command == "help":
-                    # Help is handled client-side, but send it as text if requested
-                    await _send_frame(
-                        ws, TextChunk(text=COMMAND_MESSAGES["help"])
-                    )
+                    await _send_frame(ws, TextChunk(text=COMMAND_MESSAGES["help"]))
                     await _send_frame(ws, ResponseComplete())
                 elif command in COMMAND_MESSAGES:
                     await _stream_response(
@@ -214,20 +236,32 @@ async def _stream_response(
     message: str,
     user_id: str,
 ) -> None:
-    """Send a message to the session and stream chunks back over WebSocket."""
+    """Send a message to the session and stream events back over WebSocket."""
     safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in user_id)
     profile_mtime = _file_mtime(PROFILES_DIR / f"{safe_id}.json")
     recs_mtime = _file_mtime(RECOMMENDATIONS_DIR / f"{safe_id}.json")
 
     try:
-        async for chunk in session.send_message(message):
-            await _send_frame(ws, TextChunk(text=chunk))
-        await _send_frame(ws, ResponseComplete())
+        async for event in session.send_message(message):
+            if event.type == "text_delta":
+                if not await _send_frame(ws, TextChunk(text=event.text)):
+                    return  # client disconnected
+            elif event.type == "tool_start":
+                # Send status update for discovery
+                if event.tool_name == "discover_artists":
+                    await _send_frame(
+                        ws,
+                        StatusUpdate(
+                            phase="discovery",
+                            step="web-discovery",
+                            message="Searching Bandcamp & Discogs...",
+                        ),
+                    )
+            elif event.type == "turn_complete":
+                await _send_frame(ws, ResponseComplete())
     except Exception as exc:
         logger.exception("Error streaming response")
-        await _send_frame(
-            ws, ErrorFrame(message=str(exc), recoverable=True)
-        )
+        await _send_frame(ws, ErrorFrame(message=str(exc), recoverable=True))
         return
 
     # Check for file changes (profile saved, recommendations generated)

@@ -1,8 +1,8 @@
-"""AgentDefinition objects for the 3 subagents."""
+"""Subagent definitions for the music discovery pipeline."""
 
 from __future__ import annotations
 
-from claude_agent_sdk import AgentDefinition
+from dataclasses import dataclass
 
 from .prompts import (
     ARTIST_ANALYST_PROMPT,
@@ -10,38 +10,35 @@ from .prompts import (
     WEB_DISCOVERY_PROMPT,
 )
 
-web_discovery_agent = AgentDefinition(
-    description=(
-        "Web discovery researcher. Use this agent to search the internet for candidate "
-        "artists matching the user's taste profile. Pass the full taste profile JSON as context."
-    ),
-    prompt=WEB_DISCOVERY_PROMPT,
-    tools=["WebSearch", "WebFetch"],
-    model="sonnet",
-)
 
-artist_analyst_agent = AgentDefinition(
-    description=(
-        "Artist taste analyst. Use this agent to score candidate artists against the "
-        "user's taste profile dimensions. Pass both the taste profile and the candidate list."
-    ),
-    prompt=ARTIST_ANALYST_PROMPT,
-    tools=["WebSearch", "WebFetch"],
-    model="sonnet",
-)
+@dataclass
+class SubagentDef:
+    """Definition for a specialist subagent."""
 
-recommendation_synthesizer_agent = AgentDefinition(
-    description=(
-        "Recommendation writer. Use this agent to write personalized, compelling "
-        "recommendations from scored artist data. Pass the scored artists and taste profile."
-    ),
-    prompt=RECOMMENDATION_SYNTHESIZER_PROMPT,
-    tools=["WebSearch", "WebFetch"],
-    model="opus",
-)
+    name: str
+    description: str
+    system_prompt: str
+    model: str
+    uses_web_search: bool = True
 
-SUBAGENTS = {
-    "web-discovery-agent": web_discovery_agent,
-    "artist-analyst-agent": artist_analyst_agent,
-    "recommendation-synthesizer": recommendation_synthesizer_agent,
+
+SUBAGENTS: dict[str, SubagentDef] = {
+    "web-discovery-agent": SubagentDef(
+        name="web-discovery-agent",
+        description="Web discovery researcher — searches the internet for candidate artists",
+        system_prompt=WEB_DISCOVERY_PROMPT,
+        model="claude-sonnet-4-20250514",
+    ),
+    "artist-analyst-agent": SubagentDef(
+        name="artist-analyst-agent",
+        description="Artist taste analyst — scores candidates against the taste profile",
+        system_prompt=ARTIST_ANALYST_PROMPT,
+        model="claude-sonnet-4-20250514",
+    ),
+    "recommendation-synthesizer": SubagentDef(
+        name="recommendation-synthesizer",
+        description="Recommendation writer — writes personalized recommendations",
+        system_prompt=RECOMMENDATION_SYNTHESIZER_PROMPT,
+        model="claude-opus-4-0-20250115",
+    ),
 }

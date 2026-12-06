@@ -87,8 +87,28 @@ export function RecommendationCard({ recommendation: rec }: RecommendationCardPr
             </div>
           )}
 
-          <div className="flex gap-2 pt-1">
-            {(["spotify", "youtube", "bandcamp"] as const).map((p) => (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {rec.bandcamp_url && (
+              <a
+                href={rec.bandcamp_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1DA0C3] text-white hover:bg-[#1590b0] transition-colors"
+              >
+                Listen on Bandcamp
+              </a>
+            )}
+            {!rec.bandcamp_url && (
+              <a
+                href={searchUrl("bandcamp", rec.artist_name)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+              >
+                Bandcamp
+              </a>
+            )}
+            {(["spotify", "youtube"] as const).map((p) => (
               <a
                 key={p}
                 href={searchUrl(p, rec.artist_name)}

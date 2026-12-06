@@ -1,0 +1,11 @@
+web/node_modules
+web/dist
+.claude
+.git
+data
+__pycache__
+*.pyc
+.env
+*.log
+branding-storytelling-report.md
+production-cost-analysis.md

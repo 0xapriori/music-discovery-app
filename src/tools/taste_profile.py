@@ -1,10 +1,8 @@
-"""MCP tools for extracting, saving, and loading taste profiles."""
+"""Tools for extracting, saving, and loading taste profiles."""
 
 from __future__ import annotations
 
 from typing import Any
-
-from claude_agent_sdk import tool
 
 from src.models.taste_profile import ArtistProfile, TasteDimension, TasteProfile
 from src.storage.file_storage import FileStorage
@@ -12,18 +10,11 @@ from src.storage.file_storage import FileStorage
 _storage = FileStorage()
 
 
-@tool(
-    "extract_taste_profile",
-    "Structure a user's music taste from conversation into a formal TasteProfile. "
-    "Call this after gathering enough information about the user's preferences.",
-    {
-        "user_id": str,
-        "known_artists": list,  # list of dicts with name, genres, reasons_liked
-        "dimensions": list,  # list of dicts with name, score, description
-        "summary": str,
-        "anti_preferences": list,  # list of strings
-    },
-)
+def _text_result(result: dict) -> str:
+    """Extract text from MCP-style result format."""
+    return result["content"][0]["text"]
+
+
 async def extract_taste_profile(args: dict[str, Any]) -> dict[str, Any]:
     artists = [ArtistProfile(**a) for a in args.get("known_artists", [])]
     dims = [TasteDimension(**d) for d in args.get("dimensions", [])]
@@ -52,11 +43,6 @@ async def extract_taste_profile(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@tool(
-    "save_user_profile",
-    "Save an updated taste profile to persistent storage.",
-    {"profile_json": str},
-)
 async def save_user_profile(args: dict[str, Any]) -> dict[str, Any]:
     import json
 
@@ -70,11 +56,6 @@ async def save_user_profile(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@tool(
-    "load_user_profile",
-    "Load a previously saved taste profile by user ID.",
-    {"user_id": str},
-)
 async def load_user_profile(args: dict[str, Any]) -> dict[str, Any]:
     profile = await _storage.load_profile(args["user_id"])
     if profile is None:
@@ -207,21 +188,5 @@ async def _update_taste_profile_impl(
     }
 
 
-@tool(
-    "update_taste_profile",
-    "Incrementally update an existing taste profile. Loads the profile, merges "
-    "changes, and saves. Use this instead of extract_taste_profile when the user "
-    "wants to add/remove artists, adjust dimensions, or tweak anti-preferences "
-    "without rebuilding the entire profile.",
-    {
-        "user_id": str,
-        "add_artists": list,  # list of dicts with name, genres, reasons_liked
-        "remove_artists": list,  # list of artist name strings to remove
-        "adjust_dimensions": list,  # list of dicts with name, score, description
-        "add_anti_preferences": list,  # list of strings
-        "remove_anti_preferences": list,  # list of strings
-        "summary_update": str,  # replacement summary string
-    },
-)
 async def update_taste_profile(args: dict[str, Any]) -> dict[str, Any]:
     return await _update_taste_profile_impl(args)

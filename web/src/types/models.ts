@@ -25,6 +25,7 @@ export interface Recommendation {
   why_youll_love_it: string;
   start_with_album: string;
   start_with_tracks: string[];
+  bandcamp_url?: string;
 }
 
 export interface RecommendationsData {

@@ -58,7 +58,6 @@ export function useWebSocket({
       wsRef.current = null;
       setStatus("disconnected");
 
-      // Auto-reconnect with exponential backoff
       if (retriesRef.current < MAX_RETRIES) {
         const delay = BASE_DELAY * Math.pow(2, retriesRef.current);
         retriesRef.current++;
@@ -68,13 +67,11 @@ export function useWebSocket({
       }
     };
 
-    ws.onerror = () => {
-      // onclose will fire after this
-    };
+    ws.onerror = () => {};
   }, [resumeUser]);
 
   const disconnect = useCallback(() => {
-    retriesRef.current = MAX_RETRIES; // prevent reconnect
+    retriesRef.current = MAX_RETRIES;
     wsRef.current?.close();
     wsRef.current = null;
     setStatus("disconnected");
@@ -92,10 +89,10 @@ export function useWebSocket({
   }, [connect]);
 
   useEffect(() => {
-    if (enabled) {
-      connect();
-    }
+    if (!enabled) return;
+    const timer = setTimeout(() => connect(), 100);
     return () => {
+      clearTimeout(timer);
       disconnect();
     };
   }, [enabled, connect, disconnect]);

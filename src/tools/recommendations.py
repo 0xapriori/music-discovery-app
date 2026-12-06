@@ -1,4 +1,4 @@
-"""MCP tool for saving music recommendations to markdown files."""
+"""Tool for saving music recommendations to markdown files."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import subprocess
 from datetime import date
 from pathlib import Path
 from typing import Any
-
-from claude_agent_sdk import tool
 
 from src.config import RECOMMENDATIONS_DIR
 
@@ -56,6 +54,11 @@ def _format_recommendation(idx: int, rec: dict[str, Any]) -> str:
         for track in tracks:
             lines.append(f"- {track}")
 
+    bandcamp_url = rec.get("bandcamp_url")
+    if bandcamp_url:
+        lines.append("")
+        lines.append(f"**Listen & Support:** [{artist} on Bandcamp]({bandcamp_url})")
+
     return "\n".join(lines)
 
 
@@ -97,13 +100,26 @@ def _save_recommendations_md_impl(
     with open(filepath, "a") as f:
         f.write(content)
 
-    # Write JSON sidecar for structured access by the web frontend
+    # Write JSON sidecar — APPEND to existing recommendations, don't overwrite
     json_path = directory / f"{user_id}.json"
+    existing_recs: list[dict] = []
+    if json_path.exists():
+        try:
+            existing_data = json.loads(json_path.read_text())
+            existing_recs = existing_data.get("recommendations", [])
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # Add new recommendations with date stamp
+    for rec in recommendations:
+        rec["recommended_date"] = today
+
+    all_recs = existing_recs + recommendations
+
     json_data = {
         "user_id": user_id,
-        "date": today,
-        "session_summary": session_summary or "",
-        "recommendations": recommendations,
+        "last_updated": today,
+        "recommendations": all_recs,
     }
     json_path.write_text(json.dumps(json_data, indent=2))
 
@@ -122,20 +138,10 @@ def _save_recommendations_md_impl(
     }
 
 
-@tool(
-    "save_recommendations_md",
-    "Save the current round of music recommendations to a human-readable markdown file. "
-    "Call this after presenting recommendations to the user. Multiple rounds accumulate "
-    "in the same file, separated by horizontal rules.",
-    {
-        "user_id": str,
-        "recommendations": list,  # list of dicts with artist_name, headline, etc.
-        "session_summary": str,  # brief overview of the discovery round
-    },
-)
 async def save_recommendations_md(args: dict[str, Any]) -> dict[str, Any]:
     return _save_recommendations_md_impl(
         user_id=args.get("user_id", "default"),
         recommendations=args.get("recommendations", []),
         session_summary=args.get("session_summary"),
+        open_after_save=False,
     )
