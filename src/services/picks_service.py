@@ -270,6 +270,7 @@ class PicksService:
         discovery_timeout: float = 120.0,
         limiter: RefreshRateLimiter | None = None,
         now: Callable[[], datetime] = _now,
+        media_lookup: Callable[[str, str | None], Any] | None = None,
     ) -> None:
         self.storage = storage
         self.picks_store = picks_store
@@ -278,6 +279,7 @@ class PicksService:
         self.discovery_timeout = discovery_timeout
         self.limiter = limiter or RefreshRateLimiter()
         self.now = now
+        self.media_lookup = media_lookup
         self._inflight: dict[str, asyncio.Task] = {}
 
     # -- builds ----------------------------------------------------------
@@ -412,6 +414,20 @@ class PicksService:
                 logger.warning("Pick writer failed for user %s: %s", user_id, e)
         t2 = time.monotonic()
         public, fallbacks = apply_copy(picks, items)
+        if public and self.media_lookup is not None:
+            async def _enrich_one(p: dict) -> None:
+                try:
+                    info = await self.media_lookup(p["artist_name"], album_title(p.get("start_with")))
+                except Exception:
+                    return
+                if not info:
+                    return
+                if info.get("artwork"):
+                    p["cover_url"] = info["artwork"]
+                if info.get("url") and isinstance(p.get("links"), dict):
+                    p["links"]["apple_music"] = info["url"]
+
+            await asyncio.gather(*[_enrich_one(p) for p in public], return_exceptions=True)
         logger.info(
             "Slate timing user=%s picks=%d discovery=%.2fs model=%.2fs model_ok=%s fallback_copy=%d total=%.2fs",
             user_id, len(public), t1 - t0, t2 - t1, writer_ok, fallbacks, t2 - t0,

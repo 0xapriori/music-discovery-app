@@ -202,6 +202,7 @@ class ChatMessage(BaseModel):
     id: str
     role: Literal["user", "assistant"]
     text: str
+    outro: str = ""
     picks: list[Pick] = Field(default_factory=list)
     created_at: datetime
 
@@ -248,6 +249,7 @@ def get_deps() -> ApiV1Deps:
     global _default_deps
     if _default_deps is None:
         from src.discovery.shared import get_shared_engine
+        from src.services.links import itunes_album_lookup
         from src.services.pick_writer import AnthropicPickWriter
         from src.storage.file_storage import FileStorage
         from src.storage.picks import FilePicksStore
@@ -267,8 +269,9 @@ def get_deps() -> ApiV1Deps:
                 limiter=RefreshRateLimiter(
                     limit=int(os.environ.get("API_REFRESH_LIMIT_PER_HOUR", "10")), window_seconds=3600
                 ),
+                media_lookup=itunes_album_lookup,
             ),
-            chat=ChatService(storage, turn_timeout=timeout),
+            chat=ChatService(storage, turn_timeout=timeout, media_lookup=itunes_album_lookup),
         )
     return _default_deps
 

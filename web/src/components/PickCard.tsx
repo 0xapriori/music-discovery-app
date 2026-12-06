@@ -121,11 +121,11 @@ export function PickCard({ pick, verdict, saved, savePending, note, onVerdict, o
 
 export function ListenLinks({ pick, compact = false }: { pick: Pick; compact?: boolean }) {
   const what = pick.start_with ? `${pick.start_with} by ${pick.artist_name}` : pick.artist_name;
-  const cls = compact ? "link-out text-sm" : "btn border border-line px-2 text-[0.875rem]";
+  const cls = compact ? "link-out text-sm" : "btn border border-line px-1.5 text-[0.8125rem] whitespace-nowrap";
   return (
     <>
       <a className={cls} href={pick.links.apple_music} target="_blank" rel="noopener noreferrer" aria-label={`Find ${what} on Apple Music (opens in a new tab)`}>
-        Apple
+        Apple Music
         <ExternalIcon />
       </a>
       {pick.links.spotify ? (

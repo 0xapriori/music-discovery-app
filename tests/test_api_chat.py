@@ -17,10 +17,17 @@ from src.storage.picks import FilePicksStore
 
 
 class _FakeSession:
-    def __init__(self, user_id: str, reply: str, slate: dict[str, dict] | None = None) -> None:
+    def __init__(
+        self,
+        user_id: str,
+        reply: str,
+        slate: dict[str, dict] | None = None,
+        saved_recs: list[dict] | None = None,
+    ) -> None:
         self.user_id = user_id
         self._reply = reply
         self._slate = slate or {}
+        self._saved_recs = saved_recs
         self.last_slate: dict[str, dict] = {}
         self.prompts: list[str] = []
         self.closed = False
@@ -33,7 +40,14 @@ class _FakeSession:
         if prompt.startswith("[SYSTEM]"):
             return
         self.last_slate = dict(self._slate)
-        yield StreamEvent(type="text_delta", text=self._reply)
+        if self._reply:
+            yield StreamEvent(type="text_delta", text=self._reply)
+        if self._saved_recs is not None:
+            yield StreamEvent(
+                type="tool_start",
+                tool_name="save_recommendations_md",
+                tool_input={"user_id": self.user_id, "recommendations": self._saved_recs},
+            )
 
     async def close(self) -> None:
         self.closed = True
@@ -44,7 +58,15 @@ class _FakeEngine:
         return []
 
 
-def _make_client(tmp_path: Path, monkeypatch, *, reply: str = "Try Grouper.", slate: dict | None = None):
+def _make_client(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    reply: str = "Try Grouper.",
+    slate: dict | None = None,
+    saved_recs: list[dict] | None = None,
+    media_lookup=None,
+):
     monkeypatch.setenv("API_DEV_TOKENS", "tok:u_testuser0001")
     storage = FileStorage(directory=tmp_path / "profiles")
     picks_store = FilePicksStore(
@@ -67,7 +89,7 @@ def _make_client(tmp_path: Path, monkeypatch, *, reply: str = "Try Grouper.", sl
     sessions: list[_FakeSession] = []
 
     def factory(uid: str):
-        s = _FakeSession(uid, reply=reply, slate=slate)
+        s = _FakeSession(uid, reply=reply, slate=slate, saved_recs=saved_recs)
         sessions.append(s)
         return s
 
@@ -76,6 +98,7 @@ def _make_client(tmp_path: Path, monkeypatch, *, reply: str = "Try Grouper.", sl
         chat_dir=tmp_path / "api" / "chat",
         session_factory=factory,
         playlist_importer=fake_importer,
+        media_lookup=media_lookup,
     )
     deps = ApiV1Deps(
         storage=storage,
@@ -121,10 +144,10 @@ def test_parse_chat_recommendations_builds_cards_and_strips_ratings():
         "---\n"
         "Let me know what lands."
     )
-    text, picks = parse_chat_recommendations(raw, slate)
-    assert "Here is one for you." in text
-    assert "Let me know what lands." in text
-    assert "Score:" not in text
+    intro, picks, outro = parse_chat_recommendations(raw, slate)
+    assert "Here is one for you." in intro
+    assert "Let me know what lands." in outro
+    assert "Score:" not in intro and "Score:" not in outro
     assert len(picks) == 1
     p = picks[0]
     assert p["id"] == "11111111-2222-3333-4444-555555555555"
@@ -134,6 +157,34 @@ def test_parse_chat_recommendations_builds_cards_and_strips_ratings():
     assert "Fantano" not in p["reason"]
     assert "Same hazy atmosphere as Grouper." in p["reason"]
     assert "spotify" in p["links"]
+
+
+def test_parse_chat_handles_numbered_hyphens_and_inline_intro():
+    slate = {
+        "vanilla": {
+            "artist_name": "Vanilla",
+            "tier": "deep_cut",
+            "listeners": 2400,
+            "similar_to": ["Lana Del Rey"],
+            "albums": ["Origin (2015)"],
+            "cover_url": None,
+            "album_covers": {},
+            "musicbrainz_url": None,
+        }
+    }
+    raw = (
+        "Got it, pulling from Ultraviolence:\n"
+        "**1. Vanilla** - Hazy beat tape textures\n"
+        "Warm late-night mood.\n"
+        "*Start with:* Origin"
+    )
+    intro, picks, outro = parse_chat_recommendations(raw, slate)
+    assert intro == "Got it, pulling from Ultraviolence:"
+    assert outro == ""
+    assert len(picks) == 1
+    assert picks[0]["artist_name"] == "Vanilla"
+    assert picks[0]["headline"] == "Hazy beat tape textures"
+    assert picks[0]["start_with"] == "Origin (2015)"
 
 
 def test_playlist_endpoint_imports_and_updates_profile(tmp_path, monkeypatch):
@@ -190,7 +241,7 @@ def test_chat_returns_cards_persists_history_and_allows_saving_pick(tmp_path, mo
     assert r.status_code == 200
     data = r.json()
     assert data["message"]["role"] == "assistant"
-    assert "Want more in this vein?" in data["message"]["text"]
+    assert "Want more in this vein?" in data["message"]["outro"]
     assert len(data["message"]["picks"]) == 1
     pick_id = data["message"]["picks"][0]["id"]
 
@@ -222,6 +273,55 @@ def test_chat_auto_detects_playlist_link(tmp_path, monkeypatch):
     assert data["imported"]["playlist_name"] == "Late Night Crate"
     assert data["profile"]["known_artists"] == ["Burial", "Grouper"]
     assert "Late Night Crate" in data["message"]["text"]
+
+
+def test_chat_uses_saved_recs_fallback_and_itunes_media(tmp_path, monkeypatch):
+    slate = {
+        "vanilla": {
+            "artist_name": "Vanilla",
+            "tier": "deep_cut",
+            "listeners": 2400,
+            "similar_to": ["Lana Del Rey"],
+            "albums": ["Origin (2015)"],
+            "cover_url": None,
+            "album_covers": {},
+            "musicbrainz_url": None,
+        }
+    }
+    saved_recs = [
+        {
+            "artist_name": "Vanilla",
+            "headline": "Smoky late-night beats",
+            "why_youll_love_it": "Same nocturnal haze as Ultraviolence.",
+            "start_with_album": "Origin",
+        }
+    ]
+
+    async def fake_itunes(artist: str, album: str | None):
+        return {
+            "url": "https://music.apple.com/us/album/origin/12345",
+            "artwork": "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
+        }
+
+    client, headers, _, _ = _make_client(
+        tmp_path,
+        monkeypatch,
+        reply="Pulled a late-night pick for you.",
+        slate=slate,
+        saved_recs=saved_recs,
+        media_lookup=fake_itunes,
+    )
+    r = client.post("/v1/chat", headers=headers, json={"message": "enjoying Ultraviolence"})
+    assert r.status_code == 200
+    msg = r.json()["message"]
+    assert msg["text"] == "Pulled a late-night pick for you."
+    assert len(msg["picks"]) == 1
+    p = msg["picks"][0]
+    assert p["artist_name"] == "Vanilla"
+    assert p["cover_url"] == "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg"
+    assert p["links"]["apple_music"] == "https://music.apple.com/us/album/origin/12345"
+    assert "spotify.com" in p["links"]["spotify"]
+    assert "bandcamp.com" in p["links"]["bandcamp"]
 
 
 def test_cleanup_junk_profiles_keeps_api_user_ids(tmp_path, monkeypatch):

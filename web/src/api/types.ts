@@ -99,6 +99,7 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  outro?: string;
   picks: Pick[];
   created_at: string;
 }

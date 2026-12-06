@@ -259,6 +259,11 @@ export function Chat({ active, profile, verdictFor, isSaved, onProfile, onVerdic
                       ))}
                     </ol>
                   ) : null}
+                  {msg.outro ? (
+                    <div className="rounded-[1.25rem] rounded-bl-md bg-card px-4 py-3.5 shadow-[0_1px_0_rgb(var(--line))]">
+                      <FormattedText text={msg.outro} />
+                    </div>
+                  ) : null}
                 </div>
               )}
             </li>

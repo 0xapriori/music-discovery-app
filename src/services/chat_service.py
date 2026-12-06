@@ -26,7 +26,7 @@ from thefuzz import fuzz
 from src.agents.orchestrator import DiscoverySession
 from src.discovery.playlist_import import PlaylistImportResult, detect_url_type, import_from_url
 from src.models.taste_profile import ArtistProfile, TasteProfile
-from src.services.links import music_search_urls
+from src.services.links import itunes_album_lookup, music_search_urls
 from src.services.picks_service import (
     album_title,
     has_rating_text,
@@ -44,9 +44,10 @@ MAX_HISTORY_MESSAGES = 60
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _SCORE_LINE_RE = re.compile(r"(?im)^\s*\*?\*?score\s*:\s*[^\n]*$", re.MULTILINE)
-_START_WITH_RE = re.compile(r"(?im)^\s*\*?start\s+with\s*:\*?\s*(.+?)\s*$")
-_WHY_PREFIX_RE = re.compile(r"(?i)^why\s+you['’]?ll\s+dig\s+them\s*:\s*")
-_LEADING_NUM_RE = re.compile(r"^\d+\.\s*")
+_START_WITH_RE = re.compile(r"(?im)^\s*[-•*]?\s*\*?\*?start\s+with\s*:?\*?\*?\s*:?\s*(.+?)\s*$")
+_WHY_PREFIX_RE = re.compile(r"(?i)^[-•*]?\s*\*?\*?why\s+you['’]?ll\s+(?:dig|love)\s+them\s*:?\*?\*?\s*:?\s*")
+_LEADING_DECOR_RE = re.compile(r"^(?:#+\s*|[-•*]\s+|\d+[.)]\s+)+")
+_HEADER_SPLIT_RE = re.compile(r"\s+(?:—|–|-)\s+|\s*[—–]\s*|:\s+")
 
 
 class PlaylistImportError(Exception):
@@ -212,45 +213,109 @@ def _card_to_pick(
     }
 
 
-def parse_chat_recommendations(response: str, slate: dict[str, dict]) -> tuple[str, list[dict]]:
-    """Split a DiscoverySession reply into (conversational_text, structured_picks).
+def _parse_artist_header(line: str, slate: dict[str, dict]) -> tuple[dict, str] | None:
+    """If `line` starts a recommendation for an artist in `slate`, return (card, headline)."""
+    cleaned = line.strip()
+    if not cleaned:
+        return None
+    # Strip markdown headings, bullets, numbering, and outer bold/italic markers
+    cleaned = _LEADING_DECOR_RE.sub("", cleaned).strip()
+    parts = _HEADER_SPLIT_RE.split(cleaned, maxsplit=1)
+    raw_name = parts[0].strip().strip("*_`").strip()
+    raw_name = _LEADING_DECOR_RE.sub("", raw_name).strip().strip("*_`").strip()
+    card = _match_slate_card(raw_name, slate)
+    if card is None:
+        return None
+    headline = parts[1].strip().strip("*_`").strip() if len(parts) > 1 else ""
+    return card, headline
 
-    Blocks matching an artist in `slate` become Pick dicts (so the client renders
-    full interactive PickCards with cover art and verdict/save actions). All
-    other blocks (intros, follow-ups, discographies, general chat) stay in text.
-    """
-    if not response or not response.strip():
-        return "", []
-    if not slate:
-        cleaned = _SCORE_LINE_RE.sub("", response)
-        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
-        return cleaned, []
 
+def _split_recommendation_blocks(response: str, slate: dict[str, dict]) -> list[str]:
+    """Split an LLM response into blocks, separating intro text from recommendation cards."""
     raw_blocks = [b.strip() for b in re.split(r"(?:^|\n)\s*-{3,}\s*(?:\n|$)", response) if b.strip()]
     if len(raw_blocks) <= 1:
-        alt = re.split(r"\n\n(?=\*\*.+?\*\*\s*[—–-])", response)
+        alt = re.split(r"\n\n(?=(?:#+\s*|\d+[.)]\s*)?\*\*.+?\*\*)", response)
         if len(alt) >= 2:
             raw_blocks = [b.strip() for b in alt if b.strip()]
 
-    text_blocks: list[str] = []
+    # If a block has intro lines before an artist header (or multiple artist cards
+    # without --- separators), split right before each matching artist header line.
+    blocks: list[str] = []
+    for block in raw_blocks:
+        lines = block.splitlines()
+        cur: list[str] = []
+        for ln in lines:
+            if cur and _parse_artist_header(ln, slate) is not None:
+                joined = "\n".join(cur).strip()
+                if joined:
+                    blocks.append(joined)
+                cur = [ln]
+            else:
+                cur.append(ln)
+        joined = "\n".join(cur).strip()
+        if joined:
+            blocks.append(joined)
+    return blocks
+
+
+def parse_chat_recommendations(
+    response: str,
+    slate: dict[str, dict],
+    saved_recs: list[dict] | None = None,
+) -> tuple[str, list[dict], str]:
+    """Split a DiscoverySession reply into (intro_text, structured_picks, outro_text).
+
+    Blocks matching an artist in `slate` become Pick dicts (so the client renders
+    full interactive PickCards with cover art and verdict/save actions). Any
+    structured recommendations captured from `save_recommendations_md` fill in
+    cards that weren't parsed from text so recommendations never leak as plain text.
+    """
+    if not response or not response.strip():
+        response = ""
+
+    # If slate is empty but we have saved_recs, build minimal synthetic cards
+    effective_slate = dict(slate or {})
+    for rec in saved_recs or []:
+        name = (rec.get("artist_name") or "").strip()
+        if name and name.lower() not in effective_slate:
+            effective_slate[name.lower()] = {
+                "artist_name": name,
+                "tier": "unknown",
+                "listeners": None,
+                "similar_to": [],
+                "albums": [rec["start_with_album"]] if rec.get("start_with_album") else [],
+                "cover_url": None,
+                "album_covers": {},
+                "musicbrainz_url": None,
+            }
+
+    if not effective_slate:
+        cleaned = _SCORE_LINE_RE.sub("", response)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        return cleaned, [], ""
+
+    blocks = _split_recommendation_blocks(response, effective_slate) if response else []
+
+    intro_blocks: list[str] = []
+    outro_blocks: list[str] = []
     picks: list[dict] = []
     seen_ids: set[str] = set()
 
-    for block in raw_blocks:
+    for block in blocks:
         lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
         if not lines:
             continue
-        first = _LEADING_NUM_RE.sub("", lines[0])
-        parts = re.split(r"\s*[—–]\s*", first, maxsplit=1)
-        artist_guess = parts[0].strip().strip("*").strip()
-        card = _match_slate_card(artist_guess, slate)
-        if card is None:
+        parsed = _parse_artist_header(lines[0], effective_slate)
+        if parsed is None:
             cleaned = _SCORE_LINE_RE.sub("", block).strip()
             if cleaned:
-                text_blocks.append(cleaned)
+                if picks:
+                    outro_blocks.append(cleaned)
+                else:
+                    intro_blocks.append(cleaned)
             continue
 
-        headline = parts[1].strip().strip("*") if len(parts) > 1 else ""
+        card, headline = parsed
         raw_start_with: str | None = None
         reason_lines: list[str] = []
         for ln in lines[1:]:
@@ -258,7 +323,7 @@ def parse_chat_recommendations(response: str, slate: dict[str, dict]) -> tuple[s
                 continue
             m = _START_WITH_RE.match(ln)
             if m:
-                raw_start_with = m.group(1).strip().strip("*")
+                raw_start_with = m.group(1).strip().strip("*_")
                 continue
             reason_lines.append(_WHY_PREFIX_RE.sub("", ln).strip())
 
@@ -272,8 +337,50 @@ def parse_chat_recommendations(response: str, slate: dict[str, dict]) -> tuple[s
             seen_ids.add(pick["id"])
             picks.append(pick)
 
-    reply_text = "\n\n".join(text_blocks).strip()
-    return reply_text, picks
+    # Fallback: add any recommendations saved via save_recommendations_md that
+    # weren't already parsed from the text blocks.
+    for rec in saved_recs or []:
+        name = (rec.get("artist_name") or "").strip()
+        if not name:
+            continue
+        card = _match_slate_card(name, effective_slate)
+        if card is None:
+            continue
+        pick = _card_to_pick(
+            card,
+            headline=str(rec.get("headline") or ""),
+            reason=str(rec.get("why_youll_love_it") or rec.get("reason") or ""),
+            raw_start_with=rec.get("start_with_album") or rec.get("start_with"),
+        )
+        if pick["id"] not in seen_ids:
+            seen_ids.add(pick["id"])
+            picks.append(pick)
+
+    return "\n\n".join(intro_blocks).strip(), picks, "\n\n".join(outro_blocks).strip()
+
+
+async def enrich_picks_media(
+    picks: list[dict],
+    lookup: Callable[[str, str | None], Awaitable[dict[str, str | None] | None]] | None = itunes_album_lookup,
+) -> list[dict]:
+    """Attach 600x600 iTunes album art and direct Apple Music album URLs in parallel."""
+    if not picks or lookup is None:
+        return picks
+
+    async def _one(p: dict) -> None:
+        try:
+            info = await lookup(p["artist_name"], album_title(p.get("start_with")))
+        except Exception:
+            return
+        if not info:
+            return
+        if info.get("artwork"):
+            p["cover_url"] = info["artwork"]
+        if info.get("url") and isinstance(p.get("links"), dict):
+            p["links"]["apple_music"] = info["url"]
+
+    await asyncio.gather(*[_one(p) for p in picks], return_exceptions=True)
+    return picks
 
 
 def _profile_primer(user_id: str, profile: TasteProfile) -> str:
@@ -299,12 +406,14 @@ class ChatService:
         chat_dir: Path | None = None,
         session_factory: Callable[[str], Any] = DiscoverySession,
         playlist_importer: Callable[[str], Awaitable[PlaylistImportResult]] = import_from_url,
+        media_lookup: Callable[[str, str | None], Awaitable[dict[str, str | None] | None]] | None = itunes_album_lookup,
         turn_timeout: float = 120.0,
     ) -> None:
         self._storage = storage
         self._chat_dir = Path(chat_dir) if chat_dir is not None else None
         self._session_factory = session_factory
         self._playlist_importer = playlist_importer
+        self._media_lookup = media_lookup
         self._turn_timeout = turn_timeout
 
         self._sessions: dict[str, Any] = {}
@@ -378,14 +487,22 @@ class ChatService:
         self._last_activity[user_id] = time.monotonic()
         return session, True
 
-    async def _collect_turn(self, session: Any, prompt: str) -> str:
+    async def _collect_turn(self, session: Any, prompt: str) -> tuple[str, list[dict]]:
         chunks: list[str] = []
+        saved_recs: list[dict] = []
 
-        async def _run() -> str:
+        async def _run() -> tuple[str, list[dict]]:
             async for event in session.send_message(prompt):
-                if getattr(event, "type", None) == "text_delta" and getattr(event, "text", None):
+                etype = getattr(event, "type", None)
+                if etype == "text_delta" and getattr(event, "text", None):
                     chunks.append(event.text)
-            return "".join(chunks).strip()
+                elif etype == "tool_start" and getattr(event, "tool_name", None) == "save_recommendations_md":
+                    tool_in = getattr(event, "tool_input", None)
+                    if isinstance(tool_in, dict) and isinstance(tool_in.get("recommendations"), list):
+                        saved_recs.extend(
+                            r for r in tool_in["recommendations"] if isinstance(r, dict)
+                        )
+            return "".join(chunks).strip(), saved_recs
 
         try:
             return await asyncio.wait_for(_run(), timeout=self._turn_timeout)
@@ -488,16 +605,19 @@ class ChatService:
 
             # Reset last_slate so we only attach cards discovered on THIS turn.
             session.last_slate = {}
-            raw_reply = await self._collect_turn(session, clean)
+            raw_reply, saved_recs = await self._collect_turn(session, clean)
             slate = dict(getattr(session, "last_slate", None) or {})
-            reply_text, picks = parse_chat_recommendations(raw_reply, slate)
-            if not reply_text and not picks:
+            reply_text, picks, outro_text = parse_chat_recommendations(raw_reply, slate, saved_recs)
+            if picks:
+                await enrich_picks_media(picks, lookup=self._media_lookup)
+            if not reply_text and not picks and not outro_text:
                 reply_text = "I didn't get a response that time — try asking again."
 
             assistant_msg = {
                 "id": f"m_{uuid.uuid4().hex[:12]}",
                 "role": "assistant",
                 "text": reply_text,
+                "outro": outro_text,
                 "picks": picks,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
