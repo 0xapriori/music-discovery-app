@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from src.config import RECOMMENDATIONS_DIR
+from src.storage.picks import append_recommendation_history
 
 
 def _open_file(path: Path) -> None:
@@ -100,28 +101,9 @@ def _save_recommendations_md_impl(
     with open(filepath, "a") as f:
         f.write(content)
 
-    # Write JSON sidecar — APPEND to existing recommendations, don't overwrite
-    json_path = directory / f"{user_id}.json"
-    existing_recs: list[dict] = []
-    if json_path.exists():
-        try:
-            existing_data = json.loads(json_path.read_text())
-            existing_recs = existing_data.get("recommendations", [])
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    # Add new recommendations with date stamp
-    for rec in recommendations:
-        rec["recommended_date"] = today
-
-    all_recs = existing_recs + recommendations
-
-    json_data = {
-        "user_id": user_id,
-        "last_updated": today,
-        "recommendations": all_recs,
-    }
-    json_path.write_text(json.dumps(json_data, indent=2))
+    # Write JSON sidecar — APPEND to existing recommendations, don't overwrite.
+    # Shared with the HTTP API's served-picks history (src.storage.picks).
+    append_recommendation_history(user_id, recommendations, directory, today=today)
 
     if open_after_save:
         _open_file(filepath)

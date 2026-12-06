@@ -2,44 +2,124 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Wax tokens. Light: sleeve-grey paper, bottle-green divider card stock,
+   a yellow price-sticker. Dark: the same, after hours. */
 :root {
+  --paper: 227 229 225;
+  --card: 247 248 245;
+  --ink: 21 24 26;
+  --muted: 86 92 94;
+  --line: 197 201 196;
+  --stock: 46 90 76;
+  --stock-ink: 247 248 245;
+  --sticker: 244 190 58;
+  --sticker-ink: 30 26 16;
+  --alert: 158 42 30;
+
+  --tabbar-h: 3.75rem;
+  --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --keyboard-height: 0px;
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  color-scheme: light dark;
 }
 
-html, body, #root {
-  height: 100%;
-  margin: 0;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: 18 21 20;
+    --card: 28 33 31;
+    --ink: 232 234 230;
+    --muted: 160 168 164;
+    --line: 52 60 56;
+    --stock: 127 176 156;
+    --stock-ink: 13 20 17;
+    --sticker: 244 190 58;
+    --sticker-ink: 30 26 16;
+    --alert: 240 128 112;
+  }
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  margin: 0;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  @apply bg-paper text-ink font-sans;
+  font-feature-settings: "kern", "liga";
+  text-rendering: optimizeLegibility;
 }
 
-/* Blinking cursor for streaming */
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
+@layer base {
+  :focus-visible {
+    outline: 3px solid rgb(var(--stock));
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  button {
+    touch-action: manipulation;
+  }
 }
 
-.streaming-cursor::after {
-  content: "▎";
-  animation: blink 1s step-end infinite;
-  @apply text-gray-400;
+@layer components {
+  .safe-x {
+    padding-left: max(1.25rem, var(--safe-left));
+    padding-right: max(1.25rem, var(--safe-right));
+  }
+  /* Room under the scroll so the last card clears the tab bar. */
+  .tab-clearance {
+    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 2rem);
+  }
+  .btn {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full px-5 text-[0.9375rem] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-stock text-stock-ink;
+  }
+  .btn-quiet {
+    @apply btn border border-line bg-transparent text-ink;
+  }
+  .link-out {
+    @apply inline-flex min-h-[44px] items-center gap-1.5 font-semibold text-ink underline decoration-line decoration-2 underline-offset-4;
+  }
 }
 
-/* Pulsing dot for thinking */
-@keyframes pulse-dot {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 1; }
+/* The waiting record. */
+@keyframes wax-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.wax-spin {
+  animation: wax-spin 1.8s linear infinite;
 }
 
-.pulse-dot {
-  animation: pulse-dot 1.5s ease-in-out infinite;
+@keyframes wax-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.wax-in {
+  animation: wax-in 220ms ease-out both;
 }
 
-/* Scroll to bottom FAB */
-.scroll-fab {
-  @apply fixed bottom-20 right-4 z-10 rounded-full bg-white dark:bg-gray-700 shadow-lg p-2 transition-opacity;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

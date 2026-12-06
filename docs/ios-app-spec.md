@@ -1,6 +1,6 @@
 # Music discovery: iOS app and platform spec
 
-**Status:** Draft 0.2, 2026-12-06. First research pass plus the owner's decisions of the same day (section 9). Nothing here is built.
+**Status:** Draft 0.3, 2026-12-06. First research pass plus the owner's decisions of the same day (section 9). Nothing here is built.
 **Scope:** Move the product from a single-process Telegram bot to an iOS app on a backend that can serve orders of magnitude more users, with an MCP server so AI agents can use it too.
 
 Everything in "Proposed" sections is a design proposal, not a decision. Section 9 lists what needs your call. Claims taken from outside sources are marked *verified* (read in the primary source), *secondary* (reported by third parties, primary not yet read), or *unverified*.
@@ -13,6 +13,58 @@ Everything in "Proposed" sections is a design proposal, not a decision. Section 
 2. **The app is a record store, not a chatbot.** The home screen is a crate of cover-art cards. Conversation is a tool for steering the crate, not the main surface.
 3. **One service layer, three front doors.** The iOS app, the Telegram bot and an MCP server all call the same backend functions (discover, feedback, profile, saved picks).
 4. **The language model writes copy; it does not choose artists.** Selection, ranking and the popularity mix stay in code, as they are now. This keeps cost per request low and predictable.
+
+### North star (owner, 2026-12-06)
+
+Build the ultimate music curation app: the place a serious listener ends up and has no reason to leave. Proposed reading of what that requires, to be confirmed:
+
+- **Curation, not recommendation.** Streaming services already answer "more like this". The gap is a trusted pick with a reason, the way a good record-store clerk works. Every pick names why it is for this person and where to start.
+- **The asset is the taste record.** Every love / know-it / not-for-me, kept per user and owned by us, is what no competitor can copy. The catalogue data is open; the judgement data is ours.
+- **Editorial signal on top of listening data.** Co-listening data pulls toward the famous. Critics, label rosters, scenes and credits (who produced, who played on it) are what surface the record nobody else would have shown you.
+- **One measure of success:** the share of picks a user marks "love it" for an artist they did not already know.
+
+### Scope correction (owner, later on 2026-12-06)
+
+The record store is one use case, not the product. The product is curation people trust, wherever they listen or buy. Streaming listeners are the larger audience: they have every song available and do not trust what the service's algorithm suggests; they trust people with taste. Evidence: the album-review channel theneedledrop has about 3 million subscribers and about 1.2 billion total views (*verified against Social Blade and vidIQ, 2026-12-06*).
+
+Proposed consequences, to be confirmed:
+
+- **Two moments, one taste record.** "What should I play next?" (daily, on the streaming service the user already has; the app links out) and "should I buy this?" (in the shop). The same feedback history serves both.
+- **The pick must sound like a person with taste, and be right.** A reason, a place to start, a willingness to say "skip this one". Trust is earned by being right about records the user did not know; that is the number in the north star.
+- **Daily use comes from streaming, not shopping.** Most people visit a record store rarely. The app screens in section 5 should lead with the daily pick, with the in-store check one tap away.
+- **Open question: named curators.** People trust a specific voice. Whether the app has its own single voice, or lets users follow human curators whose taste shapes their picks, is undecided. The bot currently uses two critics' published ratings as a quality signal; *whether that use is permitted in a commercial product is unverified.*
+
+### Later idea: a critic-aware model (owner, 2026-12-06; not for the first version)
+
+Train an open-weight model (the owner named Qwen) on published music criticism (Fantano, Scaruffi, Pitchfork and similar) so the app can tell a user what critics said about a record. Until then the app shows no critic scores (owner decision, same day).
+
+Notes to settle before any work starts, all *unverified*:
+- **Attribution needs lookup, not memory.** A model trained on reviews will produce confident "critic X said" lines that are sometimes wrong, as the first API test showed with an invented date. Statements attributed to a named critic should be looked up from stored reviews and quoted or linked; a trained model is better suited to learning how critics write and reason about records.
+- **Rights.** Whether reviews may be collected, used for training, and summarised or quoted in a product depends on each site's terms and on copyright law. Needs a proper check per source.
+- **Alternative with less risk:** license or partner with critics directly, which also fits the open question about named curators.
+
+### In-store use case (owner, 2026-12-06)
+
+A person walks into their local record store with the app in hand and shops with confidence instead of guessing. Proposed consequences, to be confirmed:
+
+- **The core action is "check this record".** Hold up a record, scan the barcode or photograph the cover, and get an answer in a couple of seconds: is this for me, why, and how it relates to what I already love. Barcodes are missing on many older and second-hand records, so cover and text recognition, plus typing the artist, must work too.
+- **Every physical format, not just vinyl.** CDs are in scope from the start (owner, 2026-12-06), and cassettes should not be excluded by design. The verdict is about the album; the format and pressing are details of the copy in hand. The user can say which formats they buy so the shopping list and any format-specific notes match.
+- **A shopping list to walk in with.** Picks the user loved or saved become a "look for these" list, ordered by how strongly they fit.
+- **Record-level data, not just artist-level.** The graph must go down to the album and the specific release (which album to buy first, which pressing this is). The Discogs data dump is the candidate source for barcodes and pressings. *Unverified: that the dump includes barcodes and that its licence permits this use.*
+- **Works in a shop.** Poor signal, one hand, a few seconds of attention. The user's own profile and shopping list must work offline; the verdict screen must be readable at a glance.
+- **Open question: price guidance** ("is this a fair price?"). It would need marketplace sales data, which is not in any open dump we have checked.
+- The record store is who we send the sale to. This fits the existing rule that the app links out to buy and takes no cut for now.
+
+### Sharing and collection (owner, 2026-12-06)
+
+Users can post a purchase to their social accounts and invite friends to view their curated collection and taste. Proposed consequences, to be confirmed:
+
+- **A collection, separate from picks.** "I bought this" is a new action on the verdict screen and on any pick. It records the album, the format and, optionally, the shop. Purchases are the strongest taste signal we get and feed the next verdicts.
+- **A share card per purchase.** An image sized for stories and feeds (cover, title, a one-line reason it fits the buyer, the shop if given) sent through the standard iOS share sheet, so it works with any social app without integrating each one.
+- **A public collection page on the web.** Friends who do not have the app must be able to open the link. It shows the collection and a short taste summary, with a prompt to get the app and compare taste. This is the growth loop: purchase, post, friend opens page, friend installs.
+- **Private by default.** Nothing is public until the user turns sharing on; each purchase can be kept off the public page.
+- **Tagging the shop** gives record stores a reason to recommend the app to customers.
+- *Unverified: whether cover images from our sources may be used in shared images and on public pages. Needs a rights check before design is final.*
 
 ## 2. Goals and non-goals
 
@@ -147,6 +199,20 @@ Decided: US first, with the ability to expand quickly. To keep that cheap:
 6. **Launch hardening**: load test against the scale target, cost per user measured, App Review submission.
 
 Steps 2 and 3 deliver the scale and the licensing fix whether or not the iOS app ships, and step 4 is small once step 2 exists.
+
+### 6.1 Revised order: app and users before the pre-seed (owner, 2026-12-06)
+
+The app is built and has real users before any money is raised. That makes the order above too slow: it puts the app fifth, behind infrastructure sized for 10k daily users. Proposed bootstrap order, to be confirmed:
+
+1. **API in front of today's engine.** The bot's discovery, profile and feedback functions behind a small HTTP API, with the JSON profile files moved to a hosted PostgreSQL database. The Telegram bot becomes a client of it. Small, and everything after depends on it.
+2. **First app version, three screens.** Onboarding (name a few artists you love), daily picks as cover cards with love / know it / not for me and a link out to play, and saved picks. Sign in with Apple. Nothing else.
+3. **TestFlight with friends**, then the App Store.
+4. **Second version: check a record** (search by typing first, scanning after), "I bought this", the collection, the share card and the public page. This is the growth loop, so it follows as soon as version one is stable.
+5. **Measure from the first build:** weekly users, picks served, share of picks loved for artists the user did not know, purchases logged, installs per shared post.
+
+Deferred until there are users or money: the in-house artist graph, the MCP server, load testing at scale, other regions. The exception is the one bottleneck already known: MusicBrainz allows one request per second for the whole service, so a local copy of the MusicBrainz data is the first infrastructure job once usage grows.
+
+Costs and prerequisites before step 3 (*unverified, to check at the time*): an Apple Developer Program membership, and Apple's review rules for apps that send user data to a third-party AI model (section 3).
 
 ## 7. What carries over from today's bot
 

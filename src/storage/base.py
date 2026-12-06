@@ -36,6 +36,13 @@ class StorageBackend(ABC):
     @abstractmethod
     async def list_profiles(self) -> list[str]: ...
 
+    async def delete_profile(self, user_id: str) -> bool:
+        """Delete the user's profile. Returns False if there was none.
+
+        Not abstract so existing backends keep working; override it.
+        """
+        raise NotImplementedError
+
     # ------------------------------------------------------------------
     # Feedback helpers
     # ------------------------------------------------------------------
@@ -72,9 +79,10 @@ class StorageBackend(ABC):
     async def record_feedback(self, user_id: str, artist: str, verdict: str) -> TasteProfile:
         """Record the user's verdict on a recommended artist.
 
-        love    -> liked_artists (removed from disliked_artists)
+        love    -> liked_artists
         known   -> known_artists
-        dislike -> disliked_artists (removed from liked_artists)
+        dislike -> disliked_artists
+        An artist is in at most one of the three; a new verdict replaces the old.
         """
         artist = artist.strip()
         if not artist:
@@ -84,16 +92,22 @@ class StorageBackend(ABC):
             raise ValueError(f"verdict must be one of {FEEDBACK_VERDICTS}, got {verdict!r}")
 
         def mutate(p: TasteProfile) -> None:
+            # One verdict per artist: choosing a new one replaces the old.
+            # Repeating the same verdict leaves the stored entry untouched.
+            key = artist.lower()
+            if verdict != "love":
+                p.liked_artists = _without(p.liked_artists, artist)
+            if verdict != "dislike":
+                p.disliked_artists = _without(p.disliked_artists, artist)
+            if verdict != "known":
+                p.known_artists = [a for a in p.known_artists if a.name.strip().lower() != key]
             if verdict == "known":
                 self._add_known(p, artist)
             elif verdict == "love":
-                p.disliked_artists = _without(p.disliked_artists, artist)
                 if not _contains(p.liked_artists, artist):
                     p.liked_artists.append(artist)
-            else:
-                p.liked_artists = _without(p.liked_artists, artist)
-                if not _contains(p.disliked_artists, artist):
-                    p.disliked_artists.append(artist)
+            elif not _contains(p.disliked_artists, artist):
+                p.disliked_artists.append(artist)
 
         return await self._update(user_id, mutate)
 

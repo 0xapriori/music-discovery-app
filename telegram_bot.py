@@ -35,6 +35,7 @@ from thefuzz import fuzz
 
 from src.agents.orchestrator import DiscoverySession
 from src.discovery.bandcamp import bandcamp_available
+from src.services.links import music_search_urls
 from src.storage.file_storage import FileStorage
 
 logging.basicConfig(
@@ -345,18 +346,11 @@ def _music_links(
     apple_music_url: str | None = None,
 ) -> str:
     """Generate bulleted music links for a specific album (or artist fallback)."""
-    # Album-specific search if we have an album name
-    search_term = f"{artist_name} {album_name}" if album_name else artist_name
-    q = quote(search_term)
-
-    apple = apple_music_url or f"https://music.apple.com/search?term={q}"
-    bc_link = bandcamp_url or f"https://bandcamp.com/search?q={q}&item_type=a"
-    spotify = f"https://open.spotify.com/search/{q}"
-
+    urls = music_search_urls(artist_name, album_name, bandcamp_url, apple_music_url)
     lines = [
-        f"• [Bandcamp]({bc_link})",
-        f"• [Apple Music]({apple})",
-        f"• [Spotify]({spotify})",
+        f"• [Bandcamp]({urls['bandcamp']})",
+        f"• [Apple Music]({urls['apple_music']})",
+        f"• [Spotify]({urls['spotify']})",
     ]
     return "\n".join(lines)
 

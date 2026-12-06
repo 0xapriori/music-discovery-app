@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-web = ["fastapi>=0.100", "uvicorn[standard]>=0.20", "websockets>=11.0"]
+web = ["fastapi==0.135.1", "uvicorn==0.41.0", "starlette==0.52.1"]
 dev = [
     "pytest",
     "pytest-asyncio",

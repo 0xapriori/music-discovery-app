@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Wax app icon: a record on bottle-green card stock. Maskable: the record sits inside the central safe zone. -->
+  <rect width="1024" height="1024" fill="#2E5A4C"/>
+  <g transform="translate(512 512)">
+    <circle r="300" fill="#15181A"/>
+    <g fill="none" stroke="#E3E5E1" stroke-opacity="0.16" stroke-width="6">
+      <circle r="262"/>
+      <circle r="226"/>
+      <circle r="190"/>
+      <circle r="154"/>
+    </g>
+    <circle r="110" fill="#F4BE3A"/>
+    <path d="M0 -110 A110 110 0 0 1 110 0 L0 0 Z" fill="#2E5A4C"/>
+    <circle r="18" fill="#E3E5E1"/>
+  </g>
+</svg>

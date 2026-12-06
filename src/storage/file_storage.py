@@ -50,3 +50,11 @@ class FileStorage(StorageBackend):
 
     async def list_profiles(self) -> list[str]:
         return [p.stem for p in self.directory.glob("*.json")]
+
+    async def delete_profile(self, user_id: str) -> bool:
+        async with self._lock_for(user_id):
+            try:
+                os.remove(self._path_for(user_id))
+            except FileNotFoundError:
+                return False
+            return True

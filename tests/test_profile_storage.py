@@ -90,3 +90,20 @@ def test_atomic_write_leaves_no_temp_files_and_concurrent_updates_survive(tmp_pa
     p = run(st.load_profile("u5"))
     assert len(p.liked_artists) == 20
     assert sorted(f.name for f in tmp_path.iterdir()) == ["u5.json"]
+
+
+def test_feedback_verdicts_are_exclusive(tmp_path):
+    import asyncio
+    from src.storage.file_storage import FileStorage
+
+    async def run():
+        st = FileStorage(tmp_path)
+        for v in ("love", "known", "dislike", "known", "love"):
+            p = await st.record_feedback("u1", "Yves Tumor", v)
+            lists = {
+                "love": [a.lower() for a in p.liked_artists],
+                "known": list(p.known_artist_names),
+                "dislike": [a.lower() for a in p.disliked_artists],
+            }
+            assert [k for k, names in lists.items() if "yves tumor" in names] == [v]
+    asyncio.run(run())

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Wax app icon: a record on bottle-green card stock. Full bleed; iOS rounds the corners. -->
+  <rect width="1024" height="1024" fill="#2E5A4C"/>
+  <g transform="translate(512 512)">
+    <circle r="380" fill="#15181A"/>
+    <g fill="none" stroke="#E3E5E1" stroke-opacity="0.16" stroke-width="6">
+      <circle r="330"/>
+      <circle r="285"/>
+      <circle r="240"/>
+      <circle r="195"/>
+    </g>
+    <circle r="138" fill="#F4BE3A"/>
+    <path d="M0 -138 A138 138 0 0 1 138 0 L0 0 Z" fill="#2E5A4C"/>
+    <circle r="22" fill="#E3E5E1"/>
+  </g>
+</svg>
