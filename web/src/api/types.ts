@@ -30,6 +30,7 @@ export interface PickLinks {
   musicbrainz_url: string | null;
   bandcamp: string;
   apple_music: string;
+  spotify?: string | null;
 }
 
 export interface Pick {
@@ -80,4 +81,34 @@ export interface SavedPick extends Pick {
 
 export interface SavedList {
   picks: SavedPick[];
+}
+
+export interface ImportedPlaylistInfo {
+  source: string;
+  playlist_name: string;
+  imported_count: number;
+  added_count: number;
+  artists_preview: string[];
+}
+
+export interface PlaylistImportResponse extends ImportedPlaylistInfo {
+  profile: ProfileSummary;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  picks: Pick[];
+  created_at: string;
+}
+
+export interface ChatHistoryResponse {
+  messages: ChatMessage[];
+}
+
+export interface ChatResponse {
+  message: ChatMessage;
+  profile: ProfileSummary;
+  imported: ImportedPlaylistInfo | null;
 }

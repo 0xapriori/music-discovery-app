@@ -1557,11 +1557,16 @@ async def _weekly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def _cleanup_junk_profiles() -> None:
-    """Remove profile files created by LLM hallucination (non-numeric IDs)."""
+    """Remove profile files created by LLM hallucination (non-numeric IDs).
+
+    Preserves Telegram user IDs (digits) and HTTP API account IDs (u_<12 alnum>).
+    """
     from src.config import PROFILES_DIR
+    if not PROFILES_DIR.exists():
+        return
     for f in PROFILES_DIR.iterdir():
         name = f.stem
-        if not name.isdigit():
+        if not (name.isdigit() or re.fullmatch(r"u_[a-z0-9]{12}", name)):
             logger.info("Removing junk profile: %s", f.name)
             f.unlink()
 

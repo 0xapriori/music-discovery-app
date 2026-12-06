@@ -176,6 +176,7 @@ def finalize_pick(pick: dict, headline: str, reason: str, start_with: str | None
             "musicbrainz_url": pick["musicbrainz_url"],
             "bandcamp": urls["bandcamp"],
             "apple_music": urls["apple_music"],
+            "spotify": urls["spotify"],
         },
     }
 

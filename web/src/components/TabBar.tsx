@@ -1,6 +1,21 @@
-export type Tab = "today" | "saved" | "you";
+export type Tab = "chat" | "today" | "saved" | "you";
 
 const TABS: { id: Tab; label: string; icon: JSX.Element }[] = [
+  {
+    id: "chat",
+    label: "Chat",
+    icon: (
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H10l-4.2 3.4a.5.5 0 0 1-.8-.4V6.5z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+      </svg>
+    ),
+  },
   {
     id: "today",
     label: "Today",
@@ -39,7 +54,7 @@ export function TabBar({ tab, onChange, savedCount }: { tab: Tab; onChange: (t: 
       className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card/95 backdrop-blur"
       style={{ paddingBottom: "var(--safe-bottom)", paddingLeft: "var(--safe-left)", paddingRight: "var(--safe-right)" }}
     >
-      <ul className="mx-auto grid h-[var(--tabbar-h)] max-w-column grid-cols-3">
+      <ul className="mx-auto grid h-[var(--tabbar-h)] max-w-column grid-cols-4">
         {TABS.map((t) => {
           const on = t.id === tab;
           return (

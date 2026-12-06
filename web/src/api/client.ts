@@ -2,11 +2,14 @@
 // Same origin, JSON, bearer token on everything except register and health.
 
 import type {
+  ChatHistoryResponse,
+  ChatResponse,
   FeedbackResponse,
   Mix,
   PicksRequest,
   PicksResponse,
   PicksStatus,
+  PlaylistImportResponse,
   ProfileSummary,
   RegisterResponse,
   SavedList,
@@ -187,6 +190,11 @@ export function createClient(opts: ClientOptions = {}) {
     },
     onboard: (loved_artists: string[], mix?: Mix) =>
       request<ProfileSummary>("POST", "/v1/onboarding", mix ? { loved_artists, mix } : { loved_artists }),
+    importPlaylist: (url: string, opts?: { mix?: Mix; build_picks?: boolean }) =>
+      request<PlaylistImportResponse>("POST", "/v1/playlist", { url, ...opts }),
+    chatHistory: () => request<ChatHistoryResponse>("GET", "/v1/chat/history"),
+    chat: (message: string) => request<ChatResponse>("POST", "/v1/chat", { message }),
+    resetChat: () => request<void>("POST", "/v1/chat/reset"),
     profile: () => request<ProfileSummary>("GET", "/v1/profile"),
     addArtists: (loved_artists: string[]) =>
       request<ProfileSummary>("POST", "/v1/profile/artists", { loved_artists }),

@@ -20,6 +20,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.models.taste_profile import TasteProfile
+from src.services.chat_service import (
+    ChatService,
+    ChatTimeout,
+    ChatUnavailable,
+    PlaylistImportError,
+    import_playlist_for_user,
+)
 from src.services.picks_service import (
     MAX_PICKS,
     DiscoveryTimeout,
@@ -91,6 +98,9 @@ class PickLinks(BaseModel):
     musicbrainz_url: str | None
     bandcamp: str = Field(description="Bandcamp search for the start_with album, or the artist.")
     apple_music: str = Field(description="Apple Music search for the start_with album, or the artist.")
+    spotify: str | None = Field(
+        default=None, description="Spotify search for the start_with album, or the artist."
+    )
 
 
 class Pick(BaseModel):
@@ -163,6 +173,49 @@ class PicksStatus(BaseModel):
     generated_at: datetime | None = Field(default=None, description="Set when state is ready.")
 
 
+class PlaylistImportRequest(_Strict):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    mix: Mix | None = Field(default=None, description="Optional mix preference to save along with the import.")
+    build_picks: bool = Field(
+        default=True,
+        description="When true, kick off a background picks build after importing.",
+    )
+
+
+class ImportedPlaylistInfo(BaseModel):
+    source: str
+    playlist_name: str
+    imported_count: int
+    added_count: int
+    artists_preview: list[str]
+
+
+class PlaylistImportResponse(ImportedPlaylistInfo):
+    profile: ProfileSummary
+
+
+class ChatRequest(_Strict):
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class ChatMessage(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    text: str
+    picks: list[Pick] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ChatHistoryResponse(BaseModel):
+    messages: list[ChatMessage]
+
+
+class ChatResponse(BaseModel):
+    message: ChatMessage
+    profile: ProfileSummary
+    imported: ImportedPlaylistInfo | None = None
+
+
 # ----------------------------------------------------------------------
 # Dependencies
 # ----------------------------------------------------------------------
@@ -173,9 +226,18 @@ class ApiV1Deps:
     storage: StorageBackend
     picks_store: PicksStore
     picks: PicksService
+    chat: ChatService | None = None
     register_limiter: RefreshRateLimiter = field(
         default_factory=lambda: RefreshRateLimiter(limit=5, window_seconds=3600)
     )
+
+    def chat_service(self) -> ChatService:
+        if self.chat is None:
+            self.chat = ChatService(
+                self.storage,
+                turn_timeout=float(os.environ.get("API_DISCOVERY_TIMEOUT_SECONDS", "120")),
+            )
+        return self.chat
 
 
 _default_deps: ApiV1Deps | None = None
@@ -192,6 +254,7 @@ def get_deps() -> ApiV1Deps:
 
         storage = FileStorage()
         picks_store = FilePicksStore()
+        timeout = float(os.environ.get("API_DISCOVERY_TIMEOUT_SECONDS", "120"))
         _default_deps = ApiV1Deps(
             storage=storage,
             picks_store=picks_store,
@@ -200,11 +263,12 @@ def get_deps() -> ApiV1Deps:
                 picks_store,
                 engine_provider=get_shared_engine,
                 writer=AnthropicPickWriter(),
-                discovery_timeout=float(os.environ.get("API_DISCOVERY_TIMEOUT_SECONDS", "120")),
+                discovery_timeout=timeout,
                 limiter=RefreshRateLimiter(
                     limit=int(os.environ.get("API_REFRESH_LIMIT_PER_HOUR", "10")), window_seconds=3600
                 ),
             ),
+            chat=ChatService(storage, turn_timeout=timeout),
         )
     return _default_deps
 
@@ -365,18 +429,92 @@ async def list_saved(user_id: UserId, deps: Deps) -> SavedList:
 
 
 @authed.post(
+    "/playlist",
+    response_model=PlaylistImportResponse,
+    responses={400: {"model": ErrorResponse, "description": "Unsupported, private, or empty playlist link."}},
+)
+async def import_playlist(
+    body: PlaylistImportRequest, user_id: UserId, deps: Deps
+) -> PlaylistImportResponse:
+    """Import artists from a Spotify, Apple Music, or Bandcamp URL into the caller's profile."""
+    chat = deps.chat_service()
+    try:
+        summary = await import_playlist_for_user(
+            deps.storage, user_id, body.url, importer=chat._playlist_importer
+        )
+    except PlaylistImportError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    profile = summary.profile
+    if body.mix is not None:
+        profile = await deps.storage.set_mix_preference(user_id, body.mix)
+    if body.build_picks:
+        await deps.picks.start_background_build(user_id)
+    return PlaylistImportResponse(
+        source=summary.source,
+        playlist_name=summary.playlist_name,
+        imported_count=summary.imported_count,
+        added_count=summary.added_count,
+        artists_preview=summary.artists_preview,
+        profile=await _summary(deps, user_id, profile),
+    )
+
+
+@authed.get("/chat/history", response_model=ChatHistoryResponse)
+async def get_chat_history(user_id: UserId, deps: Deps) -> ChatHistoryResponse:
+    """Return the caller's saved chat messages (with any recommendation cards)."""
+    messages = await deps.chat_service().get_history(user_id)
+    return ChatHistoryResponse(messages=messages)
+
+
+@authed.post(
+    "/chat",
+    response_model=ChatResponse,
+    responses={
+        503: {"model": ErrorResponse, "description": "Chat is not configured on the server."},
+        504: {"model": ErrorResponse, "description": "Chat response took too long."},
+    },
+)
+async def post_chat(body: ChatRequest, user_id: UserId, deps: Deps) -> ChatResponse:
+    """Send a chat message, artist name, or playlist link to Wax."""
+    try:
+        result = await deps.chat_service().send(user_id, body.message)
+    except ChatUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
+    except ChatTimeout:
+        raise HTTPException(
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "Wax took too long to answer. Please try again in a moment.",
+        )
+    profile = await deps.storage.load_profile(user_id)
+    return ChatResponse(
+        message=result["message"],
+        profile=await _summary(deps, user_id, profile),
+        imported=result.get("imported"),
+    )
+
+
+@authed.post("/chat/reset", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def reset_chat(user_id: UserId, deps: Deps) -> Response:
+    """Clear the current chat thread while keeping the user's taste profile."""
+    await deps.chat_service().reset(user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@authed.post(
     "/saved",
     response_model=SavedPick,
     status_code=status.HTTP_201_CREATED,
     responses={404: {"model": ErrorResponse, "description": "pick_id is not in your latest picks."}},
 )
 async def add_saved(body: SavePickRequest, user_id: UserId, deps: Deps) -> SavedPick:
-    """Save a pick from the caller's latest slate (idempotent). The full pick is stored."""
+    """Save a pick from the caller's latest slate or chat history (idempotent). The full pick is stored."""
     for entry in await deps.picks_store.list_saved(user_id):
         if entry["id"] == body.pick_id:
             return SavedPick(**entry)
     slate = await deps.picks_store.load_last_slate(user_id)
     pick = next((p for p in (slate or {}).get("picks", []) if p.get("id") == body.pick_id), None)
+    if pick is None and deps.chat is not None:
+        pick = await deps.chat.find_pick(user_id, body.pick_id)
     if pick is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That pick is not in your latest picks.")
     entry = await deps.picks_store.add_saved(
@@ -399,8 +537,10 @@ async def delete_saved(pick_id: str, user_id: UserId, deps: Deps) -> Response:
 
 @authed.delete("/account", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_account(user_id: UserId, deps: Deps) -> Response:
-    """Delete the caller's profile, history, slate, saved picks and token(s)."""
+    """Delete the caller's profile, history, slate, saved picks, chat and token(s)."""
     await deps.picks.cancel_build(user_id)
+    if deps.chat is not None:
+        await deps.chat.delete_user(user_id)
     await deps.storage.delete_profile(user_id)
     await deps.picks_store.delete_user(user_id)
     await get_account_store().delete_user(user_id)

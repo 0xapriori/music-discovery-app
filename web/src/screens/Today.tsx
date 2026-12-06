@@ -18,6 +18,7 @@ type View =
 
 interface Props {
   active: boolean;
+  onboarded: boolean;
   verdictFor: (artist: string) => Verdict | null;
   isSaved: (pickId: string) => boolean;
   onVerdict: (pick: Pick, v: Verdict) => Promise<string | null>;
@@ -46,7 +47,7 @@ function dayName(iso: string): string {
   return d.toLocaleDateString(undefined, { weekday: "long" });
 }
 
-export function Today({ active, verdictFor, isSaved, onVerdict, onToggleSave, onNeedOnboarding }: Props) {
+export function Today({ active, onboarded, verdictFor, isSaved, onVerdict, onToggleSave, onNeedOnboarding }: Props) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [slate, setSlate] = useState<PicksResponse | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -114,11 +115,12 @@ export function Today({ active, verdictFor, isSaved, onVerdict, onToggleSave, on
   }, [onNeedOnboarding]);
 
   useEffect(() => {
+    if (!onboarded) return;
     load();
     return () => {
       run.current++;
     };
-  }, [load]);
+  }, [load, onboarded]);
 
   async function refresh() {
     if (refreshing) return;
@@ -228,15 +230,30 @@ export function Today({ active, verdictFor, isSaved, onVerdict, onToggleSave, on
         </>
       ) : null}
 
-      {view.kind === "loading" ? (
+      {!onboarded ? (
+        <div className="mt-8">
+          <Notice
+            title="Your daily crate starts with one artist"
+            action={
+              <button type="button" className="btn-primary" onClick={onNeedOnboarding}>
+                Go to Chat
+              </button>
+            }
+          >
+            Paste a playlist or name an artist in Chat (or under You), and Wax will build your daily picks here.
+          </Notice>
+        </div>
+      ) : null}
+
+      {onboarded && view.kind === "loading" ? (
         <p className="mt-16 text-center text-muted" role="status">
           Opening the shop…
         </p>
       ) : null}
 
-      {view.kind === "waiting" ? <Waiting fresh={view.fresh} since={view.since} /> : null}
+      {onboarded && view.kind === "waiting" ? <Waiting fresh={view.fresh} since={view.since} /> : null}
 
-      {view.kind === "error" ? (
+      {onboarded && view.kind === "error" ? (
         <div className="mt-8">
           <Notice
             tone="error"

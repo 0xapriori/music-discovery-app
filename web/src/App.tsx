@@ -6,6 +6,7 @@ import { TabBar, type Tab } from "./components/TabBar";
 import { WaxMark } from "./components/WaxMark";
 import { artistKey } from "./lib/artists";
 import { errorMessage } from "./lib/messages";
+import { Chat } from "./screens/Chat";
 import { Saved } from "./screens/Saved";
 import { Today } from "./screens/Today";
 import { Welcome } from "./screens/Welcome";
@@ -13,10 +14,10 @@ import { You } from "./screens/You";
 
 type Phase = { kind: "starting" } | { kind: "welcome" } | { kind: "app" } | { kind: "start-error"; message: string };
 
-const TABS: Tab[] = ["today", "saved", "you"];
+const TABS: Tab[] = ["chat", "today", "saved", "you"];
 const tabFromHash = (): Tab => {
   const h = window.location.hash.replace("#", "") as Tab;
-  return TABS.includes(h) ? h : "today";
+  return TABS.includes(h) ? h : "chat";
 };
 
 function withVerdict(p: ProfileSummary, artist: string, v: Verdict | null): ProfileSummary {
@@ -65,7 +66,7 @@ export default function App() {
     api.tokens.clear();
     setProfile(null);
     setSaved(null);
-    setTabState("today");
+    setTabState("chat");
     history.replaceState(null, "", window.location.pathname);
     setPhase({ kind: "welcome" });
   }, []);
@@ -81,7 +82,7 @@ export default function App() {
     try {
       const p = await api.profile();
       setProfile(p);
-      setPhase({ kind: p.onboarded ? "app" : "welcome" });
+      setPhase({ kind: "app" });
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return;
       setPhase({ kind: "start-error", message: errorMessage(e, "opening your profile") });
@@ -178,9 +179,8 @@ export default function App() {
   }, []);
 
   const needOnboarding = useCallback(() => {
-    setProfile((p) => (p ? { ...p, onboarded: false } : p));
-    setPhase({ kind: "welcome" });
-  }, []);
+    setTab("chat");
+  }, [setTab]);
 
   if (phase.kind === "starting") {
     return (
@@ -203,10 +203,10 @@ export default function App() {
   if (phase.kind === "welcome" || !profile) {
     return (
       <Welcome
-        onDone={(p) => {
+        onDone={(p, openTab = "chat") => {
           setProfile(p);
           setSession((n) => n + 1);
-          setTab("today");
+          setTab(openTab);
           setPhase({ kind: "app" });
         }}
       />
@@ -215,16 +215,27 @@ export default function App() {
 
   return (
     <>
+      <Chat
+        key={`chat-${session}`}
+        active={tab === "chat"}
+        profile={profile}
+        verdictFor={(name) => verdictIn(profile, name)}
+        isSaved={(id) => savedIds.has(id)}
+        onProfile={setProfile}
+        onVerdict={onVerdict}
+        onToggleSave={onToggleSave}
+      />
       <Today
         key={session}
         active={tab === "today"}
+        onboarded={profile.onboarded}
         verdictFor={(name) => verdictIn(profile, name)}
         isSaved={(id) => savedIds.has(id)}
         onVerdict={onVerdict}
         onToggleSave={onToggleSave}
         onNeedOnboarding={needOnboarding}
       />
-      <Saved active={tab === "saved"} saved={saved} error={savedError} onRetry={loadSaved} onRemove={onRemoveSaved} onGoToday={() => setTab("today")} />
+      <Saved active={tab === "saved"} saved={saved} error={savedError} onRetry={loadSaved} onRemove={onRemoveSaved} onGoToday={() => setTab("chat")} />
       <You active={tab === "you"} profile={profile} onProfile={setProfile} onDeleted={reset} />
       <TabBar tab={tab} onChange={setTab} savedCount={saved?.length ?? 0} />
     </>

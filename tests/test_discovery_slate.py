@@ -171,3 +171,70 @@ def test_card_dict_without_mbid():
     assert card["musicbrainz_url"] is None
     assert card["album_covers"] == {}
     assert card["cover_url"] is None
+
+
+# -- seed diversity -----------------------------------------------------
+
+
+def test_interleave_by_seed_spreads_seeds_evenly():
+    cands = [
+        DiscoveryCandidate(artist_name=f"a-{i}", similar_to=["SeedA"]) for i in range(4)
+    ] + [
+        DiscoveryCandidate(artist_name=f"b-{i}", similar_to=["SeedB"]) for i in range(4)
+    ] + [
+        DiscoveryCandidate(artist_name=f"c-{i}", similar_to=["SeedC"]) for i in range(2)
+    ]
+    out = DiscoveryEngine._interleave_by_seed(cands)
+    assert [c.artist_name for c in out[:6]] == ["a-0", "b-0", "c-0", "a-1", "b-1", "c-1"]
+
+
+def test_build_slate_prevents_single_seed_overindexing():
+    # SeedA has much stronger signal across every tier than SeedB/C/D,
+    # yet all four seeds should be represented in an 8-pick balanced slate.
+    pool: list[DiscoveryCandidate] = []
+    for tier in ("established", "mid", "deep_cut"):
+        for i in range(5):
+            pool.append(
+                DiscoveryCandidate(
+                    artist_name=f"A-{tier}-{i}",
+                    tier=tier,
+                    signal_strength=5,
+                    similar_to=["SeedA"],
+                )
+            )
+        for seed in ("SeedB", "SeedC", "SeedD"):
+            for i in range(3):
+                pool.append(
+                    DiscoveryCandidate(
+                        artist_name=f"{seed}-{tier}-{i}",
+                        tier=tier,
+                        signal_strength=1,
+                        similar_to=[seed],
+                    )
+                )
+
+    slate = DiscoveryEngine._build_slate(pool, quota_for_mix("balanced"))
+    assert len(slate) == 8
+    assert (_count(slate, "established"), _count(slate, "mid"), _count(slate, "deep_cut")) == (2, 3, 3)
+
+    by_seed: dict[str, int] = {}
+    for c in slate:
+        s = c.similar_to[0]
+        by_seed[s] = by_seed.get(s, 0) + 1
+    assert max(by_seed.values()) <= 2
+    assert set(by_seed.keys()) == {"SeedA", "SeedB", "SeedC", "SeedD"}
+
+
+def test_build_slate_relaxes_seed_cap_when_other_seeds_lack_tier():
+    # SeedA has deep cuts, SeedB only has established; deep mix still fills 8 picks.
+    pool = [
+        DiscoveryCandidate(artist_name=f"A-deep-{i}", tier="deep_cut", similar_to=["SeedA"])
+        for i in range(6)
+    ] + [
+        DiscoveryCandidate(artist_name=f"B-mid-{i}", tier="mid", similar_to=["SeedB"])
+        for i in range(2)
+    ]
+    slate = DiscoveryEngine._build_slate(pool, quota_for_mix("deep"))
+    assert len(slate) == 8
+    assert _count(slate, "deep_cut") == 6
+    assert _count(slate, "mid") == 2

@@ -36,6 +36,9 @@ function ArtistList({ title, names, empty }: { title: string; names: string[]; e
 }
 
 export function You({ active, profile, onProfile, onDeleted }: Props) {
+  const [playlistUrl, setPlaylistUrl] = useState("");
+  const [plBusy, setPlBusy] = useState(false);
+  const [plMsg, setPlMsg] = useState<{ text: string; error: boolean } | null>(null);
   const [adding, setAdding] = useState<string[]>([]);
   const [addBusy, setAddBusy] = useState(false);
   const [addMsg, setAddMsg] = useState<{ text: string; error: boolean } | null>(null);
@@ -44,6 +47,32 @@ export function You({ active, profile, onProfile, onDeleted }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [delBusy, setDelBusy] = useState(false);
   const [delError, setDelError] = useState<string | null>(null);
+
+  async function importPlaylist(e: React.FormEvent) {
+    e.preventDefault();
+    const url = playlistUrl.trim();
+    if (!url || plBusy) return;
+    setPlBusy(true);
+    setPlMsg(null);
+    try {
+      const res = await api.importPlaylist(url, { build_picks: false });
+      onProfile(res.profile);
+      const title = res.playlist_name ? ` from ${res.playlist_name}` : "";
+      setPlMsg({
+        text:
+          res.added_count > 0
+            ? `Imported ${res.added_count} new ${res.added_count === 1 ? "artist" : "artists"}${title}.`
+            : `Found ${res.imported_count} artists${title} — all already in your profile.`,
+        error: false,
+      });
+      setPlaylistUrl("");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      setPlMsg({ text: errorMessage(err, "importing that playlist"), error: true });
+    } finally {
+      setPlBusy(false);
+    }
+  }
 
   async function addArtists() {
     if (!adding.length) return;
@@ -102,6 +131,37 @@ export function You({ active, profile, onProfile, onDeleted }: Props) {
         <ArtistList title="Artists you love" names={profile.liked_artists} empty="None yet." />
         <ArtistList title="Artists you already know" names={profile.known_artists} empty="Tap Know it on a pick you've heard before." />
         <ArtistList title="Not for you" names={profile.disliked_artists} empty="Tap Not for me on a pick and Wax won't suggest them again." />
+
+        <section className="py-6">
+          <form onSubmit={importPlaylist} noValidate>
+            <label htmlFor="you-playlist" className="block text-[0.9375rem] font-semibold">
+              Import a playlist
+            </label>
+            <p className="mt-1 text-sm text-muted">Paste a public Spotify, Apple Music, or Bandcamp link.</p>
+            <div className="mt-3 flex gap-2">
+              <input
+                id="you-playlist"
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={plBusy}
+                value={playlistUrl}
+                onChange={(e) => setPlaylistUrl(e.target.value)}
+                placeholder="https://open.spotify.com/playlist/…"
+                className="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-line bg-card px-3.5 text-base text-ink placeholder:text-muted focus:border-stock focus:outline-none disabled:opacity-60"
+              />
+              <button type="submit" className="btn-primary shrink-0 px-4" disabled={plBusy || !playlistUrl.trim()}>
+                {plBusy ? "Importing…" : "Import"}
+              </button>
+            </div>
+            {plMsg ? (
+              <p role={plMsg.error ? "alert" : "status"} className={`mt-3 text-[0.9375rem] ${plMsg.error ? "text-alert" : "text-muted"}`}>
+                {plMsg.text}
+              </p>
+            ) : null}
+          </form>
+        </section>
 
         <section className="py-6">
           <ArtistChips

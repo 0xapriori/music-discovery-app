@@ -1,6 +1,17 @@
-export const MIN_ARTISTS = 3;
+export const MIN_ARTISTS = 1;
 export const MAX_ARTISTS = 15;
 export const MAX_NAME_LENGTH = 200;
+
+export function isPlaylistUrl(text: string): boolean {
+  const s = text.trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes("spotify.com/playlist") ||
+    s.includes("spotify.com/user") ||
+    s.includes("music.apple.com") ||
+    (s.includes("bandcamp.com/") && /^https?:\/\//i.test(s))
+  );
+}
 
 /** Split typed or pasted text into artist names: commas, semicolons and new lines separate names. */
 export function splitArtistInput(text: string): string[] {

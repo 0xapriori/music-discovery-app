@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 
@@ -223,8 +224,9 @@ class DiscoveryEngine:
                 continue
             all_candidates.extend(result)
 
-        # Merge duplicates and filter known artists
-        merged = self._merge_and_filter(all_candidates, known)
+        # Merge duplicates and filter known artists, then interleave by primary
+        # seed so neither Scaruffi's lookup cap nor stable sort ties favour seeds[0].
+        merged = self._interleave_by_seed(self._merge_and_filter(all_candidates, known))
 
         # Enrich with Scaruffi ratings (boost candidates that are critically acclaimed)
         if self.scaruffi:
@@ -435,6 +437,30 @@ class DiscoveryEngine:
         await asyncio.gather(*[lookup(c) for c in candidates], return_exceptions=True)
 
     @staticmethod
+    def _interleave_by_seed(
+        candidates: list[DiscoveryCandidate],
+    ) -> list[DiscoveryCandidate]:
+        """Round-robin candidates across their primary seed so no single seed sits first."""
+        buckets: dict[str, list[DiscoveryCandidate]] = {}
+        order: list[str] = []
+        for c in candidates:
+            key = c.similar_to[0].lower().strip() if c.similar_to else ""
+            if key not in buckets:
+                buckets[key] = []
+                order.append(key)
+            buckets[key].append(c)
+        if len(order) <= 1:
+            return candidates
+        out: list[DiscoveryCandidate] = []
+        max_len = max(len(b) for b in buckets.values())
+        for i in range(max_len):
+            for key in order:
+                bucket = buckets[key]
+                if i < len(bucket):
+                    out.append(bucket[i])
+        return out
+
+    @staticmethod
     def _build_slate(
         candidates: list[DiscoveryCandidate],
         quota: dict[str, int] | None = None,
@@ -442,33 +468,94 @@ class DiscoveryEngine:
         """Pick a fixed mix of established, mid-size and deep-cut artists.
 
         `candidates` must already be sorted strongest-first and have tiers set.
-        `quota` maps tier -> count (default: the "balanced" mix). Each tier
-        contributes its quota; if a tier runs short, the gap is filled from the
-        others: deep cuts, then mid, then artists without listener data, and established
-        artists only as a last resort.
+        `quota` maps tier -> count (default: the "balanced" mix). When multiple
+        seeds produced candidates, caps each seed softly so one artist or genre
+        cluster cannot sweep the whole slate; if a tier still needs slots, it
+        falls back to the remaining candidates in signal order. If a tier runs
+        short, the gap is filled from the others: deep cuts, then mid, then
+        artists without listener data, and established artists only as a last
+        resort.
         """
         quota = quota if quota is not None else _SLATE_QUOTA
         size = sum(quota.values())
 
         by_tier: dict[str, list[DiscoveryCandidate]] = {}
+        distinct_seeds: set[str] = set()
         for c in candidates:
             by_tier.setdefault(c.tier, []).append(c)
+            for s in c.similar_to:
+                if s and s.strip():
+                    distinct_seeds.add(s.strip().lower())
 
-        picked: dict[str, list[DiscoveryCandidate]] = {
-            tier: by_tier.get(tier, [])[: max(n, 0)] for tier, n in quota.items()
-        }
-        chosen = {id(c) for group in picked.values() for c in group}
+        balance_seeds = len(distinct_seeds) >= 2 and size > 0
+        max_per_seed = max(2, math.ceil(size / len(distinct_seeds))) if balance_seeds else size
+        seed_counts: dict[str, int] = {}
+
+        def _within_seed_cap(c: DiscoveryCandidate) -> bool:
+            if not balance_seeds or not c.similar_to:
+                return True
+            primary = c.similar_to[0].strip().lower()
+            if seed_counts.get(primary, 0) < max_per_seed:
+                return True
+            return any(seed_counts.get(s.strip().lower(), 0) < max_per_seed for s in c.similar_to[1:])
+
+        def _record_seeds(c: DiscoveryCandidate) -> None:
+            for s in c.similar_to:
+                k = s.strip().lower()
+                if k:
+                    seed_counts[k] = seed_counts.get(k, 0) + 1
+
+        chosen: set[int] = set()
+        picked: dict[str, list[DiscoveryCandidate]] = {tier: [] for tier in quota}
+
+        # Pick mid and deep_cut before established so diverse seeds aren't spent
+        # solely on established picks first.
+        tier_order = [t for t in ("mid", "deep_cut", "established") if t in quota] + [
+            t for t in quota if t not in ("mid", "deep_cut", "established")
+        ]
+        for tier in tier_order:
+            want = max(quota.get(tier, 0), 0)
+            if want == 0:
+                continue
+            pool = by_tier.get(tier, [])
+            # Pass 1: respect per-seed diversity cap
+            for c in pool:
+                if len(picked[tier]) >= want:
+                    break
+                if id(c) not in chosen and _within_seed_cap(c):
+                    picked[tier].append(c)
+                    chosen.add(id(c))
+                    _record_seeds(c)
+            # Pass 2: if still short for this tier, relax seed cap
+            if len(picked[tier]) < want:
+                for c in pool:
+                    if len(picked[tier]) >= want:
+                        break
+                    if id(c) not in chosen:
+                        picked[tier].append(c)
+                        chosen.add(id(c))
+                        _record_seeds(c)
 
         shortfall = size - len(chosen)
         fillers: list[DiscoveryCandidate] = []
-        for tier in _FILL_ORDER:
-            for c in by_tier.get(tier, []):
+        if shortfall > 0:
+            for relax in (False, True):
+                for tier in _FILL_ORDER:
+                    for c in by_tier.get(tier, []):
+                        if shortfall <= 0:
+                            break
+                        if id(c) in chosen:
+                            continue
+                        if not relax and not _within_seed_cap(c):
+                            continue
+                        fillers.append(c)
+                        chosen.add(id(c))
+                        _record_seeds(c)
+                        shortfall -= 1
+                    if shortfall <= 0:
+                        break
                 if shortfall <= 0:
                     break
-                if id(c) not in chosen:
-                    fillers.append(c)
-                    chosen.add(id(c))
-                    shortfall -= 1
 
         # Interleave tiers so the list does not read as "famous first"
         slate: list[DiscoveryCandidate] = []

@@ -82,7 +82,7 @@ export function PickCard({ pick, verdict, saved, savePending, note, onVerdict, o
           </dl>
         ) : null}
 
-        <div className="mt-4 grid grid-cols-2 gap-2">
+        <div className={`mt-4 grid gap-2 ${pick.links.spotify ? "grid-cols-3" : "grid-cols-2"}`}>
           <ListenLinks pick={pick} />
         </div>
 
@@ -121,13 +121,19 @@ export function PickCard({ pick, verdict, saved, savePending, note, onVerdict, o
 
 export function ListenLinks({ pick, compact = false }: { pick: Pick; compact?: boolean }) {
   const what = pick.start_with ? `${pick.start_with} by ${pick.artist_name}` : pick.artist_name;
-  const cls = compact ? "link-out text-sm" : "btn border border-line px-3 text-[0.9375rem]";
+  const cls = compact ? "link-out text-sm" : "btn border border-line px-2 text-[0.875rem]";
   return (
     <>
       <a className={cls} href={pick.links.apple_music} target="_blank" rel="noopener noreferrer" aria-label={`Find ${what} on Apple Music (opens in a new tab)`}>
-        Apple Music
+        Apple
         <ExternalIcon />
       </a>
+      {pick.links.spotify ? (
+        <a className={cls} href={pick.links.spotify} target="_blank" rel="noopener noreferrer" aria-label={`Find ${what} on Spotify (opens in a new tab)`}>
+          Spotify
+          <ExternalIcon />
+        </a>
+      ) : null}
       <a className={cls} href={pick.links.bandcamp} target="_blank" rel="noopener noreferrer" aria-label={`Find ${what} on Bandcamp (opens in a new tab)`}>
         Bandcamp
         <ExternalIcon />
