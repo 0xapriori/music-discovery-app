@@ -118,7 +118,10 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
                 raise HTTPException(status_code=404, detail="Not Found")  # missing file, not a route
         if not index.is_file():
             raise HTTPException(status_code=404, detail="Not Found")
-        return FileResponse(str(index))
+        return FileResponse(
+            str(index),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
 
 app = create_app()
