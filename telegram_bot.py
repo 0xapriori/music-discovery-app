@@ -82,6 +82,9 @@ _last_activity: dict[int, float] = {}
 # Track users waiting to type feedback (only touched under the user's lock)
 _awaiting_feedback: set[int] = set()
 
+# Pending inline-button reactions (❤️ / 👂 / 👎) to inject into the user's next chat turn.
+_pending_feedback: dict[int, dict[str, tuple[str, str]]] = {}
+
 # Storage for loading existing profiles
 _storage = FileStorage()
 
@@ -132,6 +135,7 @@ async def _get_session(user_id: int) -> DiscoverySession:
 
 async def _drop_session(user_id: int) -> None:
     """Close and forget a user's session (call under the user's lock)."""
+    _pending_feedback.pop(user_id, None)
     session = _sessions.pop(user_id, None)
     if session is not None:
         try:
@@ -1406,9 +1410,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     session = await _get_session(user_id)
     await update.message.chat.send_action("typing")
 
+    pending = _pending_feedback.pop(user_id, None)
+    prompt = text
+    if pending:
+        labels = {
+            "love": 'loved "{name}"',
+            "known": 'marked "{name}" as already known',
+            "dislike": 'marked "{name}" as not for them',
+        }
+        parts = [labels.get(v, 'rated "{name}"').format(name=n) for n, v in pending.values()]
+        prompt = (
+            "[SYSTEM update from buttons since your last reply: the user "
+            + "; ".join(parts)
+            + ". Factor these reactions into your response and next picks.]\n\n"
+            + text
+        )
+
     # Errors propagate to _guarded, which alerts the admin chat and replies politely.
     response = await _send_to_agent(
-        session, text, chat=update.message.chat, bot=context.bot, user_id=user_id,
+        session, prompt, chat=update.message.chat, bot=context.bot, user_id=user_id,
     )
     await _send_response(context.bot, update.effective_chat.id, session, response, user_id)
 
@@ -1438,6 +1458,7 @@ async def on_feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE)
         session = _sessions.get(user_id)
         artist = _resolve_feedback_artist(getattr(session, "last_slate", None), artist)
         await _storage.record_feedback(str(user_id), artist, verdict)
+        _pending_feedback.setdefault(user_id, {})[artist.lower()] = (artist, verdict)
 
     logger.info("Feedback recorded: user=%d verdict=%s artist=%s", user_id, verdict, artist)
     try:

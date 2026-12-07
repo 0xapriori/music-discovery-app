@@ -419,6 +419,35 @@ class ChatService:
         self._sessions: dict[str, Any] = {}
         self._last_activity: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # Pending button verdicts / profile edits to surface on the next chat turn.
+        self._pending_feedback: dict[str, dict[str, tuple[str, str]]] = {}
+
+    def note_feedback(self, user_id: str, artist_name: str, action: str) -> None:
+        """Record a button tap or profile edit so the chat session knows on the next turn."""
+        clean = (artist_name or "").strip()
+        if not clean:
+            return
+        self._pending_feedback.setdefault(user_id, {})[clean.lower()] = (clean, action)
+
+    def _consume_feedback_note(self, user_id: str) -> str:
+        pending = self._pending_feedback.pop(user_id, None)
+        if not pending:
+            return ""
+        labels = {
+            "love": 'loved "{name}"',
+            "known": 'marked "{name}" as already known',
+            "dislike": 'marked "{name}" as not for them',
+            "removed": 'removed "{name}" from their taste profile',
+        }
+        parts = [
+            labels.get(action, 'updated "{name}"').format(name=name)
+            for name, action in pending.values()
+        ]
+        return (
+            "[SYSTEM update from app buttons since your last reply: the user "
+            + "; ".join(parts)
+            + ". Factor these reactions into your response and next picks.]"
+        )
 
     def _history_path(self, user_id: str) -> Path:
         if self._chat_dir is not None:
@@ -605,7 +634,9 @@ class ChatService:
 
             # Reset last_slate so we only attach cards discovered on THIS turn.
             session.last_slate = {}
-            raw_reply, saved_recs = await self._collect_turn(session, clean)
+            fb_note = self._consume_feedback_note(user_id)
+            prompt = f"{fb_note}\n\n{clean}" if fb_note else clean
+            raw_reply, saved_recs = await self._collect_turn(session, prompt)
             slate = dict(getattr(session, "last_slate", None) or {})
             reply_text, picks, outro_text = parse_chat_recommendations(raw_reply, slate, saved_recs)
             if picks:
@@ -631,6 +662,7 @@ class ChatService:
         async with self._lock(user_id):
             session = self._sessions.pop(user_id, None)
             self._last_activity.pop(user_id, None)
+            self._pending_feedback.pop(user_id, None)
             if session is not None:
                 with contextlib.suppress(Exception):
                     await session.close()

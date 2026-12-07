@@ -119,15 +119,22 @@ export default function App() {
     async (pick: Pick, v: Verdict): Promise<string | null> => {
       if (!profile) return null;
       const before = profile;
-      setProfile((p) => (p ? withVerdict(p, pick.artist_name, v) : p));
+      const current = verdictIn(before, pick.artist_name);
+      const next: Verdict | null = current === v ? null : v;
+      setProfile((p) => (p ? withVerdict(p, pick.artist_name, next) : p));
       try {
-        const r = await api.feedback(pick.artist_name, v);
-        setProfile((p) => (p ? { ...p, counts: { ...r.counts } } : p));
+        if (next === null) {
+          const updated = await api.removeArtist(pick.artist_name);
+          setProfile(updated);
+        } else {
+          const r = await api.feedback(pick.artist_name, next);
+          setProfile((p) => (p ? { ...p, counts: { ...r.counts } } : p));
+        }
         return null;
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return null;
-        setProfile((p) => (p ? withVerdict(p, pick.artist_name, verdictIn(before, pick.artist_name)) : p));
-        return errorMessage(e, "saving your verdict");
+        setProfile((p) => (p ? withVerdict(p, pick.artist_name, current) : p));
+        return errorMessage(e, next === null ? "clearing your verdict" : "saving your verdict");
       }
     },
     [profile],

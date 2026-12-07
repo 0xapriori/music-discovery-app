@@ -111,6 +111,20 @@ class StorageBackend(ABC):
 
         return await self._update(user_id, mutate)
 
+    async def remove_artist(self, user_id: str, artist: str) -> TasteProfile:
+        """Remove an artist from liked, known, and disliked lists (case-insensitive)."""
+        artist = artist.strip()
+        if not artist:
+            raise ValueError("artist name must not be empty")
+
+        def mutate(p: TasteProfile) -> None:
+            key = artist.lower()
+            p.liked_artists = _without(p.liked_artists, artist)
+            p.disliked_artists = _without(p.disliked_artists, artist)
+            p.known_artists = [a for a in p.known_artists if a.name.strip().lower() != key]
+
+        return await self._update(user_id, mutate)
+
     async def set_mix_preference(self, user_id: str, mix: str) -> TasteProfile:
         mix = mix.strip().lower()
         if mix not in MIX_PREFERENCES:

@@ -198,6 +198,8 @@ export function createClient(opts: ClientOptions = {}) {
     profile: () => request<ProfileSummary>("GET", "/v1/profile"),
     addArtists: (loved_artists: string[]) =>
       request<ProfileSummary>("POST", "/v1/profile/artists", { loved_artists }),
+    removeArtist: (name: string) =>
+      request<ProfileSummary>("DELETE", `/v1/profile/artists?name=${encodeURIComponent(name)}`),
     setMix: (mix: Mix) => request<ProfileSummary>("PUT", "/v1/profile/mix", { mix }),
     picksStatus: () => request<PicksStatus>("GET", "/v1/picks/status"),
     picks: (req: PicksRequest = {}) => request<PicksResponse>("POST", "/v1/picks", req),

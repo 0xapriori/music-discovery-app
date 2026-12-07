@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.models.taste_profile import TasteProfile
@@ -366,6 +366,25 @@ async def onboarding(body: OnboardingRequest, user_id: UserId, deps: Deps) -> Pr
 async def add_profile_artists(body: LovedArtistsRequest, user_id: UserId, deps: Deps) -> ProfileSummary:
     """Add loved artists (merged, case-insensitive). Does not start a build."""
     profile = await _add_loved(deps, user_id, body.loved_artists)
+    if deps.chat is not None:
+        for name in body.loved_artists:
+            deps.chat.note_feedback(user_id, name, "love")
+    return await _summary(deps, user_id, profile)
+
+
+@authed.delete("/profile/artists", response_model=ProfileSummary)
+async def remove_profile_artist(
+    user_id: UserId,
+    deps: Deps,
+    name: Annotated[str, Query(min_length=1, max_length=200, description="Artist name to remove from profile.")],
+) -> ProfileSummary:
+    """Remove an artist from liked, known, and disliked lists (case-insensitive)."""
+    clean = name.strip()
+    if not clean:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Artist name must not be empty.")
+    profile = await deps.storage.remove_artist(user_id, clean)
+    if deps.chat is not None:
+        deps.chat.note_feedback(user_id, clean, "removed")
     return await _summary(deps, user_id, profile)
 
 
@@ -422,6 +441,8 @@ async def picks_status(user_id: UserId, deps: Deps) -> PicksStatus:
 @authed.post("/feedback", response_model=FeedbackResponse)
 async def feedback(body: FeedbackRequest, user_id: UserId, deps: Deps) -> FeedbackResponse:
     profile = await deps.storage.record_feedback(user_id, body.artist_name, body.verdict)
+    if deps.chat is not None:
+        deps.chat.note_feedback(user_id, body.artist_name, body.verdict)
     summary = await _summary(deps, user_id, profile)
     return FeedbackResponse(artist_name=body.artist_name, verdict=body.verdict, counts=summary.counts)
 

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { Mix, ProfileSummary } from "../api/types";
+import type { Mix, ProfileSummary, Verdict } from "../api/types";
 import { ArtistChips } from "../components/ArtistChips";
 import { MixChoice, mixLabel } from "../components/MixChoice";
-import { MAX_ARTISTS } from "../lib/artists";
+import { artistKey, MAX_ARTISTS } from "../lib/artists";
 import { errorMessage } from "../lib/messages";
 
 interface Props {
@@ -13,7 +13,34 @@ interface Props {
   onDeleted: () => void;
 }
 
-function ArtistList({ title, names, empty }: { title: string; names: string[]; empty: string }) {
+const MOVE_TARGETS: { verdict: Verdict; label: string }[] = [
+  { verdict: "love", label: "Move to Love" },
+  { verdict: "known", label: "Move to Known" },
+  { verdict: "dislike", label: "Not for me" },
+];
+
+function ArtistList({
+  title,
+  category,
+  names,
+  empty,
+  busyKey,
+  selected,
+  onSelect,
+  onMove,
+  onRemove,
+}: {
+  title: string;
+  category: Verdict;
+  names: string[];
+  empty: string;
+  busyKey: string | null;
+  selected: string | null;
+  onSelect: (name: string | null) => void;
+  onMove: (name: string, target: Verdict) => void;
+  onRemove: (name: string) => void;
+}) {
+  const selectedInSection = selected && names.some((n) => artistKey(n) === artistKey(selected)) ? selected : null;
   return (
     <section className="py-5">
       <h2 className="flex items-baseline justify-between gap-3 text-[0.9375rem] font-semibold">
@@ -21,13 +48,74 @@ function ArtistList({ title, names, empty }: { title: string; names: string[]; e
         <span className="text-sm font-normal tabular-nums text-muted">{names.length}</span>
       </h2>
       {names.length ? (
-        <ul className="mt-3 flex flex-wrap gap-2">
-          {names.map((n) => (
-            <li key={n} className="rounded-full border border-line px-3 py-1 font-serif text-[1rem] leading-snug">
-              {n}
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="mt-3 flex flex-wrap gap-2">
+            {names.map((n) => {
+              const key = artistKey(n);
+              const isSelected = selectedInSection !== null && artistKey(selectedInSection) === key;
+              const isBusy = busyKey === key;
+              return (
+                <li
+                  key={n}
+                  className={`inline-flex max-w-full items-center rounded-full border transition-colors ${
+                    isSelected ? "border-stock bg-stock text-stock-ink" : "border-line bg-card/60 text-ink"
+                  } ${isBusy ? "opacity-50" : ""}`}
+                >
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-expanded={isSelected}
+                    onClick={() => onSelect(isSelected ? null : n)}
+                    className="min-h-[38px] truncate pl-3.5 pr-1 font-serif text-[1rem] leading-snug"
+                  >
+                    {n}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onRemove(n)}
+                    aria-label={`Remove ${n} from ${title}`}
+                    className={`flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-r-full ${
+                      isSelected ? "text-stock-ink/85" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {selectedInSection ? (
+            <div className="wax-in mt-3 rounded-2xl border border-line bg-card p-3">
+              <p className="text-sm font-medium text-muted">
+                Update <span className="font-semibold text-ink">{selectedInSection}</span>
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {MOVE_TARGETS.filter((t) => t.verdict !== category).map((t) => (
+                  <button
+                    key={t.verdict}
+                    type="button"
+                    disabled={busyKey === artistKey(selectedInSection)}
+                    onClick={() => onMove(selectedInSection, t.verdict)}
+                    className="btn-quiet min-h-[40px] px-3.5 text-sm"
+                  >
+                    {t.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={busyKey === artistKey(selectedInSection)}
+                  onClick={() => onRemove(selectedInSection)}
+                  className="btn min-h-[40px] border border-alert/50 px-3.5 text-sm text-alert"
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : (
         <p className="mt-2 text-[0.9375rem] text-muted">{empty}</p>
       )}
@@ -36,6 +124,9 @@ function ArtistList({ title, names, empty }: { title: string; names: string[]; e
 }
 
 export function You({ active, profile, onProfile, onDeleted }: Props) {
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const [artistBusyKey, setArtistBusyKey] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [playlistUrl, setPlaylistUrl] = useState("");
   const [plBusy, setPlBusy] = useState(false);
   const [plMsg, setPlMsg] = useState<{ text: string; error: boolean } | null>(null);
@@ -47,6 +138,39 @@ export function You({ active, profile, onProfile, onDeleted }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [delBusy, setDelBusy] = useState(false);
   const [delError, setDelError] = useState<string | null>(null);
+
+  async function removeArtist(name: string) {
+    const key = artistKey(name);
+    setArtistBusyKey(key);
+    setListError(null);
+    try {
+      const updated = await api.removeArtist(name);
+      onProfile(updated);
+      if (selectedArtist && artistKey(selectedArtist) === key) setSelectedArtist(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      setListError(errorMessage(err, `removing ${name}`));
+    } finally {
+      setArtistBusyKey(null);
+    }
+  }
+
+  async function moveArtist(name: string, target: Verdict) {
+    const key = artistKey(name);
+    setArtistBusyKey(key);
+    setListError(null);
+    try {
+      await api.feedback(name, target);
+      const updated = await api.profile();
+      onProfile(updated);
+      setSelectedArtist(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      setListError(errorMessage(err, `updating ${name}`));
+    } finally {
+      setArtistBusyKey(null);
+    }
+  }
 
   async function importPlaylist(e: React.FormEvent) {
     e.preventDefault();
@@ -125,12 +249,49 @@ export function You({ active, profile, onProfile, onDeleted }: Props) {
   return (
     <main hidden={!active} className="safe-x tab-clearance mx-auto max-w-column" style={{ paddingTop: "calc(var(--safe-top) + 1.75rem)" }}>
       <h1 className="font-serif text-[2.25rem] font-semibold leading-[1.05] tracking-[-0.02em]">Your taste</h1>
-      <p className="mt-1.5 text-[0.9375rem] text-muted">Every verdict you give on a pick lands here and shapes the next ones.</p>
+      <p className="mt-1.5 text-[0.9375rem] text-muted">
+        Every verdict lands here and shapes both Chat and Today. Tap any artist to move or remove them.
+      </p>
+      {listError ? (
+        <p role="alert" className="mt-3 rounded-xl bg-card px-4 py-3 text-[0.9375rem] text-alert">
+          {listError}
+        </p>
+      ) : null}
 
       <div className="mt-4 divide-y divide-line">
-        <ArtistList title="Artists you love" names={profile.liked_artists} empty="None yet." />
-        <ArtistList title="Artists you already know" names={profile.known_artists} empty="Tap Know it on a pick you've heard before." />
-        <ArtistList title="Not for you" names={profile.disliked_artists} empty="Tap Not for me on a pick and Wax won't suggest them again." />
+        <ArtistList
+          title="Artists you love"
+          category="love"
+          names={profile.liked_artists}
+          empty="None yet."
+          busyKey={artistBusyKey}
+          selected={selectedArtist}
+          onSelect={setSelectedArtist}
+          onMove={moveArtist}
+          onRemove={removeArtist}
+        />
+        <ArtistList
+          title="Artists you already know"
+          category="known"
+          names={profile.known_artists}
+          empty="Tap Know it on a pick you've heard before, or import a playlist."
+          busyKey={artistBusyKey}
+          selected={selectedArtist}
+          onSelect={setSelectedArtist}
+          onMove={moveArtist}
+          onRemove={removeArtist}
+        />
+        <ArtistList
+          title="Not for you"
+          category="dislike"
+          names={profile.disliked_artists}
+          empty="Tap Not for me on a pick and Wax won't suggest them again."
+          busyKey={artistBusyKey}
+          selected={selectedArtist}
+          onSelect={setSelectedArtist}
+          onMove={moveArtist}
+          onRemove={removeArtist}
+        />
 
         <section className="py-6">
           <form onSubmit={importPlaylist} noValidate>

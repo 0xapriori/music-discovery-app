@@ -324,6 +324,42 @@ def test_chat_uses_saved_recs_fallback_and_itunes_media(tmp_path, monkeypatch):
     assert "bandcamp.com" in p["links"]["bandcamp"]
 
 
+def test_feedback_buttons_and_artist_removal_sync_into_chat(tmp_path, monkeypatch):
+    client, headers, sessions, _ = _make_client(tmp_path, monkeypatch, reply="Got it, steering toward Duster.")
+
+    # Start a chat session
+    r0 = client.post("/v1/chat", headers=headers, json={"message": "hey"})
+    assert r0.status_code == 200
+    assert len(sessions) == 1
+
+    # Tap buttons: Love Duster, Know AC/DC, Dislike Pleymo
+    assert client.post("/v1/feedback", headers=headers, json={"artist_name": "Duster", "verdict": "love"}).status_code == 200
+    assert client.post("/v1/feedback", headers=headers, json={"artist_name": "AC/DC", "verdict": "known"}).status_code == 200
+    assert client.post("/v1/feedback", headers=headers, json={"artist_name": "Pleymo", "verdict": "dislike"}).status_code == 200
+
+    # Remove AC/DC from known_artists (tests special char '/' and getting out of 'known')
+    rem = client.delete("/v1/profile/artists", headers=headers, params={"name": "AC/DC"})
+    assert rem.status_code == 200
+    prof = rem.json()
+    assert prof["known_artists"] == []
+    assert prof["liked_artists"] == ["Duster"]
+    assert prof["disliked_artists"] == ["Pleymo"]
+
+    # Next chat turn receives the button/profile updates in its prompt
+    r1 = client.post("/v1/chat", headers=headers, json={"message": "more like what I just loved"})
+    assert r1.status_code == 200
+    last_prompt = sessions[0].prompts[-1]
+    assert 'loved "Duster"' in last_prompt
+    assert 'marked "Pleymo" as not for them' in last_prompt
+    assert 'removed "AC/DC" from their taste profile' in last_prompt
+    assert last_prompt.endswith("more like what I just loved")
+
+    # Following turn should NOT repeat already-consumed button updates
+    r2 = client.post("/v1/chat", headers=headers, json={"message": "thanks"})
+    assert r2.status_code == 200
+    assert sessions[0].prompts[-1] == "thanks"
+
+
 def test_cleanup_junk_profiles_keeps_api_user_ids(tmp_path, monkeypatch):
     import src.config as cfg
     import telegram_bot as tb
